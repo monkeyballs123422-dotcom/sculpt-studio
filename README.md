@@ -1,61 +1,77 @@
 # Sculpt Studio
 
-A 3D sculpting studio in Rust. It makes human-looking base models that you can
-push, pull, smooth and paint.
+A Rust toolkit for AI agents that build 3D models. It removes the things that
+make AI models look machine made: exact mirror symmetry, leftover primitives,
+flat facets, one layer of noise, and detail of equal strength everywhere.
 
-This is the first working version: one window, one mesh, six brushes. It is a
-foundation for the bigger tool set listed at the bottom.
+It works on the command line, so a model can call it, read the report, and
+iterate without a human.
 
-## Run
+## Build
 
 ```bash
-cargo run --release
+cargo build --release
 ```
 
-The first build takes a few minutes. After that the app opens a window with a
-procedural head.
+## Use
 
-## Controls
+```bash
+# 1. start from a clean base
+sculpt-studio primitive sphere -o base.obj --detail 48
 
-| Action | Control |
+# 2. give it hand-made form
+sculpt-studio humanize base.obj -o step1.obj --strength 1.0 --seed 7
+
+# 3. measure the machine tells
+sculpt-studio check step1.obj
+
+# 4. look at it from four views
+sculpt-studio preview step1.obj -o step1.png --size 480 --views 4
+```
+
+`check --json` prints the same report as one JSON object.
+
+## Commands
+
+| Command | What it does |
 | --- | --- |
-| Sculpt | Left drag |
-| Orbit the camera | Right drag |
-| Pan the camera | Middle drag |
-| Zoom | Mouse wheel |
-| Pick brush | `1`-`6` or `B` |
-| Brush size | `[` and `]` |
-| Brush strength | `-` and `=` |
-| Toggle symmetry | `S` |
-| Toggle wireframe | `W` |
-| Next paint colour | `C` |
-| Subdivide the mesh (4x detail) | `D` |
-| Undo | `U` |
-| Export `exports/model.obj` | `E` |
-| New head | `R` |
-| Quit | `Esc` |
+| `primitive sphere\|box\|capsule` | make a starting mesh |
+| `humanize <in.obj>` | five form passes: flow, section, asymmetry, settle, micro |
+| `check <in.obj>` | score and list the machine tells |
+| `preview <in.obj>` | render a four view PNG sheet |
+| `view` | open the interactive viewer |
 
-## What is inside
+## What the check measures
 
-- `src/mesh.rs` — indexed triangle mesh, vertex normals, neighbour lists,
-  midpoint subdivision, ray casting against the surface.
-- `src/head.rs` — the base head. A sphere is shaped by soft symmetric blobs for
-  the skull, jaw, brow, nose, lips, chin and ears.
-- `src/brush.rs` — draw, carve, smooth, pinch, flatten and paint.
-- `src/render.rs` — software rasterizer with a z-buffer, three-point lighting,
-  wireframe overlay and a brush cursor.
-- `src/obj.rs` — Wavefront OBJ export with vertex colours.
+- mirror error (perfect symmetry is a defect)
+- sharp edge ratio (blockiness)
+- flat edge ratio (leftover primitives)
+- surface bend (plastic blob or a worked surface)
+- detail evenness (stamped noise vs. chosen detail)
 
-## Status
+Every issue comes with a fix hint.
 
-- Symmetric sculpting works on the base head.
-- Painting writes colour per vertex, so it needs no texture coordinates yet.
-- There is no undo history across many steps (40 snapshots), no file save yet.
+## Why it helps an AI
 
-## Next steps
+The tool holds the rules a human learns by hand, and it measures the result.
+The AI supplies the design. The tool supplies form, and it fails the work when
+the result still looks machine made.
 
-1. Texture painting with UV unwrap and PNG export.
-2. Save and load `.sculpt` project files.
-3. Loop subdivision and multiresolution detail layers.
-4. Skinning and animation: armature, keyframes, glTF export.
-5. Reference images on the back planes (front, side) for face proportions.
+Read [docs/AI-GUIDE.md](docs/AI-GUIDE.md) for the rules and the reading of the
+report.
+
+## Source
+
+- `src/humanize.rs` - the five form passes
+- `src/quality.rs` - the machine-tell report
+- `src/primitive.rs` - starting meshes
+- `src/preview.rs` - multi view render to PNG
+- `src/render.rs` - software rasterizer
+- `src/obj.rs` - OBJ read and write
+- `src/mesh.rs` - mesh, normals, neighbours, subdivision, ray casting
+- `src/main.rs` - command line and viewer
+
+## Limits
+
+The tool does not design the model. It does not judge beauty or function. It
+adds form and it measures machine tells. The shape stays the job of the caller.

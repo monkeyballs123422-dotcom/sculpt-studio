@@ -1,0 +1,107 @@
+# Guide for AI models
+
+You are an AI model. You make 3D models. Most models you make look machine
+made. This guide and this tool fix that.
+
+## Why AI models look machine made
+
+1. Perfect mirror symmetry. A hand-made model is never exact.
+2. Primitive shapes that stay primitive: a plain sphere, a plain box, a plain
+   cylinder, a perfect circle in the profile.
+3. One layer of detail only. Real work has large form, medium form, and fine
+   texture, and each layer is weaker than the one before.
+4. Detail spread everywhere with the same strength. A hand leaves areas calm.
+5. Flat, coplanar faces and hard folds that read as blocks.
+6. No gesture. Every section is upright and level, so the model has no flow.
+7. Edges that are either razor sharp or completely round, and nothing between.
+8. Proportions from a formula instead of from looking.
+
+## The pipeline
+
+```bash
+sculpt-studio primitive sphere -o base.obj --detail 48
+sculpt-studio humanize base.obj -o step1.obj --strength 1.0 --seed 7
+sculpt-studio check step1.obj
+sculpt-studio preview step1.obj -o step1.png --size 480 --views 4
+```
+
+Then look at the picture, read the report, change the input, and run again.
+Do not call a model done until the score is 85 or more and no issue is left.
+
+## How to read the report
+
+| Field | Good range | Meaning |
+| --- | --- | --- |
+| score | 85 and up | the total, 100 is best |
+| symmetry | 0.1% to 2% | mirror error as part of the model size |
+| sharp edges | under 15% | part of edges that fold hard |
+| flat edges | under 30% | part of vertices inside a flat face |
+| surface bend | 5 to 35 degrees | how much the surface turns between one vertex and its ring |
+| detail evenness | 0.2 and up | how uneven the detail is |
+
+A score of 100 with symmetry 0.000 means the model is a perfect mirror. That
+is a defect, not a success.
+
+## Rules to follow while you model
+
+1. Break the mirror. Move one side a little: an eye, a cheek, a chunk of a
+   limb. Use `humanize` with `asymmetry`, or shift a part by hand.
+2. Never leave a primitive. Add a cut, a bend, a taper, or a dent to every
+   primitive before you add anything else.
+3. Build form from large to small. Large gesture, then medium planes, then
+   fine surface. Never start with fine noise.
+4. Keep some calm areas. Leave one fifth of the model almost smooth.
+5. Bend the flow. Nothing should be level or upright for its whole length.
+6. Round the hard folds and sharpen the soft ones. A pure cube edge and a pure
+   round tube are both machine tells.
+7. Vary thickness. A limb that is the same width at both ends is a machine
+   part, not a limb.
+8. Use uneven section shapes. A section that is a perfect circle reads as
+   extruded, not sculpted.
+9. Check from four views. A model that reads from the front can be flat from
+   the side.
+10. Fix and check again. One pass of `humanize` gives form. Two passes with
+    different seeds give more. Three passes make mud.
+
+## What the tool adds for you
+
+`humanize` runs five passes, in the order a hand works:
+
+1. Flow: slow surface waves so the form is not perfectly still.
+2. Section: cross-sections drift away from perfect circles.
+3. Asymmetry: the two sides drift apart by a small amount.
+4. Settle: flat areas relax, sharp areas stay.
+5. Micro: fine relief with uneven strength, so it does not look stamped.
+
+Each pass has a strength. `--strength 0.4` is a light touch, `1.0` is a normal
+hand, `2.0` is a rough, hand-built look. Above 2.0 the form falls apart.
+
+## Worked example
+
+```text
+$ sculpt-studio primitive box -o box.obj --detail 24
+
+$ sculpt-studio check box.obj
+score: 54/100
+symmetry error: 0.0000% of size
+flat edges: 68.8%
+surface bend: 35.3 degrees
+issues:
+- Mirror symmetry is exact...
+- 69% of the edges are flat...
+
+$ sculpt-studio humanize box.obj -o box2.obj --strength 1.0
+score 54 -> 88 | symmetry 0.0000% -> 0.4228% | flat edges -> 26.6%
+
+$ sculpt-studio check box2.obj
+score: 88/100
+issues: none
+```
+
+Now the model has a hand-made read. Look at the preview and fix what the
+numbers cannot see: the shape itself, the silhouette, the proportions.
+
+## What this tool cannot do
+
+It does not invent a design. It does not judge beauty. It gives form and it
+measures machine tells. The shape is still your job.

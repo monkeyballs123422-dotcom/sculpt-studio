@@ -2,11 +2,12 @@
 name = "sculpt-studio"
 version = "0.1.0"
 edition = "2021"
-description = "A Rust 3D sculpting studio for making human-looking models"
+description = "A Rust toolkit that helps AI agents build 3D models with hand-made form"
 
 [dependencies]
 minifb = "0.25"
 glam = "0.27"
+png = "0.17"
 
 [profile.dev]
 opt-level = 1

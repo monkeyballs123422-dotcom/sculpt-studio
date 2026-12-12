@@ -1,0 +1,299 @@
+use std::collections::HashMap;
+
+use glam::Vec3;
+
+use crate::mesh::Mesh;
+
+/// Measures the things that make a model look machine made.
+pub struct Report {
+    pub triangles: usize,
+    pub vertices: usize,
+    /// Mean mirror error, divided by model size. 0 = perfect mirror.
+    pub symmetry: f32,
+    /// Part of the edges with a sharp fold (blocky).
+    pub sharp_edges: f32,
+    /// Part of the edges that are flat (large flat faces).
+    pub flat_edges: f32,
+    /// Size of the medium detail, divided by model size.
+    pub detail: f32,
+    /// How evenly the detail is spread over the model.
+    pub even_detail: f32,
+    pub score: i32,
+    pub issues: Vec<String>,
+}
+
+pub fn analyze(mesh: &Mesh) -> Report {
+    let (min, max) = mesh.bounds();
+    let size = (max - min).length().max(1e-4);
+    let center = (min + max) * 0.5;
+
+    let symmetry = symmetry_error(mesh, size, center);
+    let (sharp_edges, flat_edges) = edge_spread(mesh);
+            let (detail, even_detail) = detail_energy(mesh);
+
+    let mut score: i32 = 100;
+    let mut issues = Vec::new();
+
+    if symmetry < 0.0008 {
+        score -= 18;
+        issues.push(
+            "Mirror symmetry is exact. Real work is never exact: use `humanize` or break one side."
+                .to_string(),
+        );
+    } else if symmetry > 0.04 {
+        score -= 12;
+        issues.push("The two sides differ too much. Check for a broken mirror or a bad merge.".to_string());
+    }
+
+    if sharp_edges > 0.22 {
+        score -= 20;
+        issues.push(format!(
+            "{:.0}% of the edges are sharp folds. This reads as blocks. Bevel them or add a section between them.",
+            sharp_edges * 100.0
+        ));
+    }
+
+    if flat_edges > 0.45 {
+        score -= 16;
+        issues.push(format!(
+            "{:.0}% of the edges are flat. Large flat faces read as primitive shapes. Bend the faces or add detail.",
+            flat_edges * 100.0
+        ));
+    }
+
+    if detail < 4.0 {
+        score -= 22;
+        issues.push("The surface barely bends anywhere. It looks like a plastic blob. Add medium form.".to_string());
+    } else if detail > 40.0 && mesh.indices.len() > 2000 {
+        score -= 10;
+        issues.push("The surface is very rough for its vertex spacing. Reduce the noise or smooth it.".to_string());
+    }
+
+    if even_detail < 0.18 {
+        score -= 12;
+        issues.push("Detail is spread perfectly evenly. Modulate it: some areas calm, some busy.".to_string());
+    }
+
+    if mesh.indices.len() < 400 {
+        score -= 10;
+        issues.push("Low triangle count. Facets will show. Subdivide before you judge the shape.".to_string());
+    }
+
+    Report {
+        triangles: mesh.indices.len(),
+        vertices: mesh.positions.len(),
+        symmetry,
+        sharp_edges,
+        flat_edges,
+        detail,
+        even_detail,
+        score: score.clamp(0, 100),
+        issues,
+    }
+}
+
+impl Report {
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "score: {}/100\ntriangles: {}\nvertices: {}\nsymmetry error: {:.4}% of size\nsharp edges: {:.1}%\nflat edges: {:.1}%\nsurface bend: {:.1} degrees\ndetail evenness: {:.2}\n",
+            self.score,
+            self.triangles,
+            self.vertices,
+            self.symmetry * 100.0,
+            self.sharp_edges * 100.0,
+            self.flat_edges * 100.0,
+            self.detail,
+            self.even_detail
+        ));
+        if self.issues.is_empty() {
+            out.push_str("issues: none\n");
+        } else {
+            out.push_str("issues:\n");
+            for issue in &self.issues {
+                out.push_str(&format!("- {issue}\n"));
+            }
+        }
+        out
+    }
+
+    pub fn json(&self) -> String {
+        let issues = self
+            .issues
+            .iter()
+            .map(|i| format!("\"{}\"", i.replace('"', "'")))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"score\":{},\"triangles\":{},\"vertices\":{},\"symmetry\":{:.6},\"sharp_edges\":{:.6},\"flat_edges\":{:.6},\"detail\":{:.6},\"even_detail\":{:.6},\"issues\":[{}]}}",
+            self.score,
+            self.triangles,
+            self.vertices,
+            self.symmetry,
+            self.sharp_edges,
+            self.flat_edges,
+            self.detail,
+            self.even_detail,
+            issues
+        )
+    }
+}
+
+fn symmetry_error(mesh: &Mesh, size: f32, center: Vec3) -> f32 {
+    let cell = size / 64.0;
+    let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+    for (i, p) in mesh.positions.iter().enumerate() {
+        grid.entry(cell_of(*p, cell)).or_default().push(i as u32);
+    }
+
+    let mut total = 0.0;
+    let mut count = 0.0;
+    for p in &mesh.positions {
+        let mirrored = Vec3::new(2.0 * center.x - p.x, p.y, p.z);
+        let base = cell_of(mirrored, cell);
+        let mut best = f32::MAX;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = grid.get(&(base.0 + dx, base.1 + dy, base.2 + dz)) {
+                        for &index in list {
+                            let d = mesh.positions[index as usize].distance(mirrored);
+                            if d < best {
+                                best = d;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if best < f32::MAX {
+            total += best;
+            count += 1.0;
+        }
+    }
+    if count == 0.0 {
+        1.0
+    } else {
+        total / count / size
+    }
+}
+
+fn cell_of(p: Vec3, cell: f32) -> (i32, i32, i32) {
+    (
+        (p.x / cell).floor() as i32,
+        (p.y / cell).floor() as i32,
+        (p.z / cell).floor() as i32,
+    )
+}
+
+fn edge_spread(mesh: &Mesh) -> (f32, f32) {
+    let mut edges: HashMap<(u32, u32), Vec<Vec3>> = HashMap::new();
+    let mut around: Vec<Vec<Vec3>> = vec![Vec::new(); mesh.positions.len()];
+    for tri in &mesh.indices {
+        let a = mesh.positions[tri[0] as usize];
+        let b = mesh.positions[tri[1] as usize];
+        let c = mesh.positions[tri[2] as usize];
+        let normal = (b - a).cross(c - a).normalize_or_zero();
+        for &i in tri {
+            around[i as usize].push(normal);
+        }
+        for k in 0..3 {
+            let (i, j) = (tri[k], tri[(k + 1) % 3]);
+            let key = if i < j { (i, j) } else { (j, i) };
+            edges.entry(key).or_default().push(normal);
+        }
+    }
+
+    let mut sharp = 0.0;
+    let mut total = 0.0;
+    for normals in edges.values() {
+        if normals.len() != 2 {
+            continue;
+        }
+        total += 1.0;
+        let angle = normals[0].dot(normals[1]).clamp(-1.0, 1.0).acos().to_degrees();
+        if angle > 40.0 {
+            sharp += 1.0;
+        }
+    }
+
+    // A flat spot is a vertex whose whole ring of faces points one way.
+    // This catches large flat faces and ignores the diagonals of a grid.
+    let mut flat = 0.0;
+    let mut counted = 0.0;
+    for normals in &around {
+        if normals.len() < 3 {
+            continue;
+        }
+        let mut mean = Vec3::ZERO;
+        for n in normals {
+            mean += *n;
+        }
+        mean = mean.normalize_or_zero();
+        if mean.length_squared() < 0.5 {
+            continue;
+        }
+        counted += 1.0;
+        let mut worst: f32 = 0.0;
+        for n in normals {
+            let angle = mean.dot(*n).clamp(-1.0, 1.0).acos().to_degrees();
+            worst = worst.max(angle);
+        }
+        if worst < 2.0 {
+            flat += 1.0;
+        }
+    }
+
+    let sharp_ratio = if total > 0.0 { sharp / total } else { 1.0 };
+    let flat_ratio = if counted > 0.0 { flat / counted } else { 1.0 };
+    (sharp_ratio, flat_ratio)
+}
+
+fn detail_energy(mesh: &Mesh) -> (f32, f32) {
+    let (min, max) = mesh.bounds();
+    let center = (min + max) * 0.5;
+    let mut residual = vec![0.0f32; mesh.positions.len()];
+    let mut total = 0.0;
+
+    // How far the surface bends between a vertex and its ring, in degrees.
+    // A plastic blob bends a little, a worked surface bends a lot.
+    for i in 0..mesh.positions.len() {
+        let neighbors = &mesh.neighbors[i];
+        if neighbors.is_empty() {
+            continue;
+        }
+        let normal = mesh.normals[i];
+        let mut worst: f32 = 0.0;
+        for &n in neighbors {
+            let angle = normal.dot(mesh.normals[n as usize]).clamp(-1.0, 1.0).acos().to_degrees();
+            worst = worst.max(angle);
+        }
+        residual[i] = worst;
+        total += worst;
+    }
+    let mean = total / mesh.positions.len().max(1) as f32;
+
+    // Detail per octant. A hand leaves some areas calm and some busy.
+    let mut bins = [0.0f32; 8];
+    let mut counts = [0.0f32; 8];
+    for (i, p) in mesh.positions.iter().enumerate() {
+        let octant = ((p.x > center.x) as usize)
+            | (((p.y > center.y) as usize) << 1)
+            | (((p.z > center.z) as usize) << 2);
+        bins[octant] += residual[i];
+        counts[octant] += 1.0;
+    }
+    let means: Vec<f32> = bins
+        .iter()
+        .zip(counts.iter())
+        .filter(|(_, c)| **c > 10.0)
+        .map(|(b, c)| b / c)
+        .collect();
+    if means.len() < 2 {
+        return (mean, 0.0);
+    }
+    let avg = means.iter().sum::<f32>() / means.len() as f32;
+    let var = means.iter().map(|m| (m - avg).powi(2)).sum::<f32>() / means.len() as f32;
+    let even = if avg > 1e-8 { var.sqrt() / avg } else { 0.0 };
+    (mean, even)
+}

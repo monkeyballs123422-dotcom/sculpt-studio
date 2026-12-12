@@ -126,19 +126,13 @@ impl Renderer {
             let b = mesh.positions[ib];
             let c = mesh.positions[ic];
 
-            // Skip triangles that face away from the camera.
-            let center = (a + b + c) / 3.0;
-            let normal = (mesh.normals[ia] + mesh.normals[ib] + mesh.normals[ic]).normalize_or_zero();
-            if normal.dot((eye - center).normalize_or_zero()) < 0.0 {
-                continue;
-            }
-
             let (Some(pa), Some(pb), Some(pc)) = (project(a), project(b), project(c)) else {
                 continue;
             };
 
+            // Back faces turn the other way on screen, so this is an exact cull.
             let area = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
-            if area.abs() < 1e-6 {
+            if area >= -1e-6 {
                 continue;
             }
 
@@ -161,24 +155,34 @@ impl Renderer {
                         continue;
                     }
 
-                    let depth = pa.z * w0 + pb.z * w1 + pc.z * w2;
+                    // Perspective correct depth and attributes.
+                    let b0 = w0 / pa.z;
+                    let b1 = w1 / pb.z;
+                    let b2 = w2 / pc.z;
+                    let sum = b0 + b1 + b2;
+                    if sum <= 1e-9 {
+                        continue;
+                    }
+                    let depth = 1.0 / sum;
                     let index = y * self.width + x;
                     if depth >= self.depth[index] {
                         continue;
                     }
                     self.depth[index] = depth;
 
-                    let normal = (mesh.normals[ia] * w0 + mesh.normals[ib] * w1 + mesh.normals[ic] * w2)
+                    let normal = (mesh.normals[ia] * b0 + mesh.normals[ib] * b1 + mesh.normals[ic] * b2)
                         .normalize_or_zero();
-                    let base = mesh.colors[ia] * w0 + mesh.colors[ib] * w1 + mesh.colors[ic] * w2;
+                    let base = (mesh.colors[ia] * b0 + mesh.colors[ib] * b1 + mesh.colors[ic] * b2) / sum;
                     let albedo = base.clamp(Vec3::ZERO, Vec3::ONE);
 
-                    let diffuse = normal.dot(light_a).max(0.0);
-                    let fill = normal.dot(light_b).max(0.0) * 0.35;
-                    let view_dir = (eye - (a * w0 + b * w1 + c * w2)).normalize_or_zero();
+                    // Wrapped light: no hard terminator, so no false crease.
+                    let diffuse = (normal.dot(light_a) * 0.5 + 0.5).powf(1.7);
+                    let fill = (normal.dot(light_b) * 0.5 + 0.5).powf(2.2) * 0.25;
+                    let position = (a * b0 + b * b1 + c * b2) / sum;
+                    let view_dir = (eye - position).normalize_or_zero();
                     let rim = (1.0 - normal.dot(view_dir).max(0.0)).powf(3.0) * 0.35;
-                    let ambient = 0.28;
-                    let shade = ambient + diffuse * 0.85 + fill + rim;
+                    let ambient = 0.22;
+                    let shade = ambient + diffuse * 0.78 + fill + rim;
 
                     self.buffer[index] = pack(albedo * shade);
                 }
