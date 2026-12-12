@@ -16,11 +16,11 @@ cargo build --release
 ## Use
 
 ```bash
-# 1. start from a clean base
-sculpt-studio primitive sphere -o base.obj --detail 48
+# 1. start from a whole form, not a primitive
+sculpt-studio form creature -o base.obj --res 96
 
 # 2. give it hand-made form, and keep one work file from here on
-sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
+sculpt-studio humanize base.obj -o work.sculpt --strength 0.9 --seed 7
 
 # 3. paint a texture
 sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
@@ -45,8 +45,9 @@ sculpt-studio export work.sculpt -o out/model.fbx
 
 | Command | What it does |
 | --- | --- |
-| `primitive sphere\|box\|capsule` | make a starting mesh |
-| `humanize <in>` | six form passes: flow, section, asymmetry, settle, relief, grain |
+| `form <figure\|creature\|vase\|totem\|rock>` | make a whole shape from soft parts that merge into one skin |
+| `primitive sphere\|box\|capsule` | make a plain starting mesh |
+| `humanize <in>` | seven form passes: round, flow, section, asymmetry, settle, relief, grain |
 | `paint <in>` | unwrap, paint fill/gradient/brush/speckle into a texture PNG |
 | `anim <in>` | add keyframes: bend, twist, wave, squash |
 | `particles <in>` | add a particle effect: a look, or one setting at a time |
@@ -60,6 +61,34 @@ sculpt-studio export work.sculpt -o out/model.fbx
 
 Every command accepts `.obj` and `.sculpt`. Use `.sculpt` to keep the texture
 and the animation together.
+
+## Form
+
+A sphere with noise on it still reads as a sphere. `form` builds a whole
+shape instead: parts such as a chest, a limb or a horn are mixed into one soft
+surface, then cut into a mesh. The parts blend, so there is no open join and
+no leftover primitive.
+
+```bash
+sculpt-studio form figure -o base.obj --res 96 --seed 3
+```
+
+| Form | What it gives you |
+| --- | --- |
+| `figure` | a standing person: head, chest, waist, arms, legs |
+| `creature` | a four legged animal: body, head, snout, ears, horns, tail |
+| `vase` | a turned pot with a mouth and a foot |
+| `totem` | a carved post: stacked lobes with a twist |
+| `rock` | a big lump with cuts in it |
+
+`--res` sets how fine the mesh is (24 to 160, 96 is normal). More detail costs
+more time and makes a bigger file. `--seed` changes the small lumps.
+
+A form is a block out. It has the right outline from the first try, and it is
+not blocky and not a perfect circle. It still needs `humanize` for hand detail,
+and it still needs you to look at it and fix the shape.
+
+![creature form, humanized and painted](examples/form-creature.png)
 
 ## Particles
 
@@ -103,9 +132,10 @@ the animation as real geometry, and writes `particles.json` next to it.
 
 - mirror error (perfect symmetry is a defect)
 - sharp edge ratio (blockiness)
-- flat edge ratio (leftover primitives)
+- flat sheet ratio (leftover primitives; a cube is all sheet, a sculpt is none)
 - surface bend (plastic blob or a worked surface)
 - detail evenness (stamped noise vs. chosen detail)
+- outline variety (a ball reads the same from every side; a made shape does not)
 
 Every issue comes with a fix hint.
 
@@ -120,7 +150,8 @@ report.
 
 ## Source
 
-- `src/humanize.rs` - the six form passes
+- `src/form.rs` - soft part shapes and the isosurface cut
+- `src/humanize.rs` - the seven form passes
 - `src/texture.rs` - unwrap, seam split, texture painting
 - `src/anim.rs` - keyframes and deformation
 - `src/particles.rs` - the particle system
@@ -134,6 +165,10 @@ report.
 - `src/obj.rs` - OBJ read and write
 - `src/mesh.rs` - mesh, normals, neighbours, subdivision, ray casting
 - `src/main.rs` - command line and viewer
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Limits
 

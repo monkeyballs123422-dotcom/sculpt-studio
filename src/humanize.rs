@@ -18,6 +18,8 @@ pub struct Humanize {
     pub micro: f32,
     /// Removes the plastic feel by relaxing only flat regions.
     pub settle: f32,
+    /// Softens hard folds, so no edge reads as a machine cut.
+    pub round: f32,
 }
 
 impl Default for Humanize {
@@ -30,6 +32,7 @@ impl Default for Humanize {
             flow: 1.0,
             micro: 1.0,
             settle: 1.0,
+            round: 1.0,
         }
     }
 }
@@ -40,6 +43,36 @@ pub fn apply(mesh: &mut Mesh, settings: Humanize) {
     let center = (min + max) * 0.5;
     let s = settings.strength.max(0.0);
     let seed = settings.seed;
+
+    // 0. Round: a hard fold becomes a soft one. Soft places stay, so the
+    // detail the artist added is kept.
+    if settings.round > 0.0 {
+        for _ in 0..2 {
+            let before = mesh.positions.clone();
+            let normals = mesh.normals.clone();
+            for i in 0..before.len() {
+                let neighbors = &mesh.neighbors[i];
+                if neighbors.len() < 3 {
+                    continue;
+                }
+                let mut sum = Vec3::ZERO;
+                let mut sharp: f32 = 0.0;
+                for &n in neighbors {
+                    sum += before[n as usize];
+                    let angle = normals[i]
+                        .dot(normals[n as usize])
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees();
+                    sharp = sharp.max(angle);
+                }
+                let average = sum / neighbors.len() as f32;
+                let weight = (0.34 * settings.round * s * (sharp / 55.0).min(1.0)).min(0.85);
+                mesh.positions[i] = before[i].lerp(average, weight);
+            }
+        }
+        mesh.rebuild();
+    }
 
     // 1. Flow: slow waves that follow the surface. A hand pulls the form.
     for position in &mut mesh.positions {

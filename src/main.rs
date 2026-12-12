@@ -1,6 +1,7 @@
 mod anim;
 mod brush;
 mod fbx;
+mod form;
 mod head;
 mod humanize;
 mod mesh;
@@ -33,6 +34,7 @@ fn main() {
             0
         }
         Some("primitive") => cmd_primitive(&args[1..]),
+        Some("form") => cmd_form(&args[1..]),
         Some("humanize") => cmd_humanize(&args[1..]),
         Some("paint") => cmd_paint(&args[1..]),
         Some("anim") => cmd_anim(&args[1..]),
@@ -62,6 +64,7 @@ fn print_help() {
          \n\
          USAGE\n\
          \x20 sculpt-studio primitive <sphere|box|capsule> [-o model.obj] [--detail N]\n\
+         \x20 sculpt-studio form <figure|creature|vase|totem|rock> [-o model.obj] [--res 96]\n\
          \x20 sculpt-studio humanize <in> [-o out] [--strength 1.0] [--seed 7]\n\
          \x20 sculpt-studio paint <in> -o out.sculpt [--fill #hex] [--gradient x,#a,#b]\n\
          \x20 \x20 \x20 [--brush x,y,z,radius,#hex] [--speckle #hex,amount,scale] [--size 1024]\n\
@@ -79,7 +82,8 @@ fn print_help() {
          \x20 sculpt-studio view\n\
          \n\
          WORKFLOW\n\
-         \x20 primitive -> humanize -> paint -> review -> fix -> review -> submit\n\
+         \x20 form -> humanize -> paint -> review -> fix -> review -> submit\n\
+         \x20 a plain primitive is a start only. `form` makes a whole shape.\n\
          \x20 submit fails until the model is seen twice and the score is 85 or more.\n\
          \n\
          Read docs/AI-GUIDE.md before you model."
@@ -102,7 +106,7 @@ fn positional(args: &[String]) -> Option<&str> {
         "-o", "--out", "--detail", "--strength", "--seed", "--size", "--views", "--add",
         "--texture", "--fill", "--gradient", "--brush", "--speckle", "--count", "--fps",
         "--look", "--png", "--shape", "--life", "--speed", "--color", "--color2",
-        "--gravity", "--turb", "--swirl", "--radius", "--frames",
+        "--gravity", "--turb", "--swirl", "--radius", "--frames", "--res",
     ];
     let mut skip_next = false;
     for arg in args {
@@ -151,6 +155,54 @@ fn cmd_primitive(args: &[String]) -> i32 {
     if kind == "box" {
         println!("note: a plain box is the most machine-looking shape. Humanize it, then add form.");
     }
+    0
+}
+
+fn cmd_form(args: &[String]) -> i32 {
+    let Some(kind) = positional(args) else {
+        eprintln!("which form? {}", form::names());
+        return 2;
+    };
+    let seed = opt(args, "--seed")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(7);
+    let out = PathBuf::from(
+        opt(args, "-o")
+            .or_else(|| opt(args, "--out"))
+            .unwrap_or_else(|| format!("{kind}.obj")),
+    );
+    let res = opt(args, "--res")
+        .or_else(|| opt(args, "--detail"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(96);
+
+    let Some(shape) = form::shape(kind, seed) else {
+        eprintln!("unknown form {kind}.\nuse one of: {}", form::names());
+        return 2;
+    };
+    let mesh = form::build(&shape, res, seed);
+    let mut proj = project::Project::new(mesh);
+    proj.dir = out
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+
+    if let Err(err) = write_project(&proj, &out) {
+        eprintln!("{err}");
+        return 1;
+    }
+    println!(
+        "wrote {} ({} triangles) from the {kind} form at res {res}, seed {seed}",
+        out.display(),
+        proj.mesh.indices.len()
+    );
+    let report = quality::analyze(&proj.mesh);
+    println!(
+        "score {} | outline variety {:.3} | surface bend {:.1}",
+        report.score, report.silhouette, report.detail
+    );
+    println!("next: sculpt-studio humanize {} -o work.sculpt --strength 1.0", out.display());
     0
 }
 

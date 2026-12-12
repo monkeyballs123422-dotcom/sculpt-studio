@@ -1,4 +1,8 @@
 /target
 /exports
+/frames
+/reel
+*.review
+*.fbx
 *.obj.bak
 .DS_Store

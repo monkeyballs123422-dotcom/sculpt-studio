@@ -19,8 +19,8 @@ made. This guide and this tool fix that.
 ## The pipeline
 
 ```bash
-sculpt-studio primitive sphere -o base.obj --detail 48
-sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
+sculpt-studio form creature -o base.obj --res 96 --seed 5
+sculpt-studio humanize base.obj -o work.sculpt --strength 0.9 --seed 7
 sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
   --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7' --size 1024
 sculpt-studio anim work.sculpt -o work.sculpt --add bend,0.45,0,1.5
@@ -34,6 +34,27 @@ sculpt-studio submit work.sculpt
 Then look at the picture, read the report, fix the file in place, and run
 again. Do not call a model done until the score is 85 or more, no issue is
 left, and `submit` accepts it.
+
+## Start with a whole shape
+
+Do not start from a sphere or a box. `form` makes a whole body out of soft
+parts that blend into one skin: a chest, a limb, a horn, a mouth. The result
+has a real outline from the first try, and no blocky joins.
+
+```bash
+sculpt-studio form figure -o base.obj --res 96
+```
+
+Forms: `figure`, `creature`, `vase`, `totem`, `rock`.
+
+- `--res` is the mesh density, 24 to 160. Use 96 for a normal shape and 140
+  for a small face or fine fingers.
+- `--seed` moves the small lumps. Try two seeds and keep the better outline.
+- The form is a block out, not the answer. Run `humanize`, look at the preview,
+  then change the form by hand.
+
+A plain `primitive` is still there for a test. If you use it, `humanize`
+rounds its hard folds, but it will stay a sphere or a box inside.
 
 ## The gate
 
@@ -61,7 +82,8 @@ face that reads wrong.
 | score | 85 and up | the total, 100 is best |
 | symmetry | 0.1% to 2% | mirror error as part of the model size |
 | sharp edges | under 15% | part of edges that fold hard |
-| flat edges | under 30% | part of vertices inside a flat face |
+| flat sheets | under 20% | part of the surface inside one large flat sheet |
+| outline variety | 0.05 and up | how much the outline changes between views |
 | surface bend | 5 to 35 degrees | how much the surface turns between one vertex and its ring |
 | detail evenness | 0.2 and up | how uneven the detail is |
 
@@ -118,8 +140,9 @@ geometry, so any game engine or 3D tool can open them.
 
 ## What the tool adds for you
 
-`humanize` runs six passes, in the order a hand works:
+`humanize` runs seven passes, in the order a hand works:
 
+0. Round: hard folds soften, so no edge reads as a machine cut.
 1. Flow: slow surface waves so the form is not perfectly still.
 2. Section: cross-sections drift away from perfect circles.
 3. Asymmetry: the two sides drift apart by a small amount.
@@ -137,27 +160,34 @@ hand, `2.0` is a rough, hand-built look. Above 2.0 the form falls apart.
 ## Worked example
 
 ```text
-$ sculpt-studio primitive box -o box.obj --detail 24
-
-$ sculpt-studio check box.obj
-score: 54/100
+$ sculpt-studio primitive sphere -o ball.obj --detail 48
+$ sculpt-studio check ball.obj
+score: 56/100
 symmetry error: 0.0000% of size
-flat edges: 68.8%
-surface bend: 35.3 degrees
+surface bend: 4.5 degrees
+outline variety: 0.000
 issues:
 - Mirror symmetry is exact...
-- 69% of the edges are flat...
+- Detail is spread perfectly evenly...
+- The outline is a smooth blob from every side...
 
-$ sculpt-studio humanize box.obj -o box2.obj --strength 1.0
-score 54 -> 88 | symmetry 0.0000% -> 0.4228% | flat edges -> 26.6%
+$ sculpt-studio form creature -o base.obj --res 96
+score 100 | outline variety 0.360 | surface bend 6.6
 
-$ sculpt-studio check box2.obj
-score: 88/100
+$ sculpt-studio humanize base.obj -o work.sculpt --strength 0.9 --seed 5
+score 100 -> 100 | symmetry 0.299% -> 0.359% | bend 6.6 -> 6.7 deg
+
+$ sculpt-studio check work.sculpt
+score: 100/100
+flat edges: 0.0%
+outline variety: 0.350
 issues: none
 ```
 
-Now the model has a hand-made read. Look at the preview and fix what the
-numbers cannot see: the shape itself, the silhouette, the proportions.
+A ball scores low even after `humanize`, because the outline is still a ball.
+The numbers say the surface is clean; they do not give the shape a design.
+Look at the preview and fix what the numbers cannot see: the shape itself, the
+silhouette, the proportions.
 
 ## Hand the model over
 
@@ -175,3 +205,7 @@ The OBJ comes with an MTL and the PNG.
 
 It does not invent a design. It does not judge beauty. It gives form and it
 measures machine tells. The shape is still your job.
+
+A face needs more care than a body. At `--res 96` one cell is about two
+percent of the head, so a nose or an eyelid becomes soft. Use `--res 140` for a
+head, then check the front view before you add anything else.
