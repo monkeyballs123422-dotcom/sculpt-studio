@@ -1,3 +1,4 @@
+mod anim;
 mod brush;
 mod head;
 mod humanize;
@@ -6,8 +7,11 @@ mod noise;
 mod obj;
 mod preview;
 mod primitive;
+mod project;
 mod quality;
 mod render;
+mod review;
+mod texture;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -28,6 +32,12 @@ fn main() {
         }
         Some("primitive") => cmd_primitive(&args[1..]),
         Some("humanize") => cmd_humanize(&args[1..]),
+        Some("paint") => cmd_paint(&args[1..]),
+        Some("anim") => cmd_anim(&args[1..]),
+        Some("frames") => cmd_frames(&args[1..]),
+        Some("export") => cmd_export(&args[1..]),
+        Some("review") => cmd_review(&args[1..]),
+        Some("submit") => cmd_submit(&args[1..]),
         Some("check") => cmd_check(&args[1..]),
         Some("preview") => cmd_preview(&args[1..]),
         Some("help") | Some("--help") | Some("-h") => {
@@ -49,13 +59,21 @@ fn print_help() {
          \n\
          USAGE\n\
          \x20 sculpt-studio primitive <sphere|box|capsule> [-o model.obj] [--detail N]\n\
-         \x20 sculpt-studio humanize <in.obj> [-o out.obj] [--strength 1.0] [--seed 7]\n\
-         \x20 sculpt-studio check <in.obj> [--json]\n\
-         \x20 sculpt-studio preview <in.obj> [-o preview.png] [--size 420] [--views 4]\n\
+         \x20 sculpt-studio humanize <in> [-o out] [--strength 1.0] [--seed 7]\n\
+         \x20 sculpt-studio paint <in> -o out.sculpt [--fill #hex] [--gradient x,#a,#b]\n\
+         \x20 \x20 \x20 [--brush x,y,z,radius,#hex] [--speckle #hex,amount,scale] [--size 1024]\n\
+         \x20 sculpt-studio anim <in> -o out.sculpt [--add op,amount,start,end] [--clear]\n\
+         \x20 sculpt-studio frames <in> -o dir [--count 24] [--fps 24]\n\
+         \x20 sculpt-studio export <in.sculpt> -o model.obj\n\
+         \x20 sculpt-studio review <in> [-o preview.png] [--size 420]\n\
+         \x20 sculpt-studio submit <in>\n\
+         \x20 sculpt-studio check <in> [--json]\n\
+         \x20 sculpt-studio preview <in> [-o preview.png] [--size 420] [--views 4]\n\
          \x20 sculpt-studio view\n\
          \n\
          WORKFLOW\n\
-         \x20 primitive -> humanize -> check -> preview -> fix -> check again\n\
+         \x20 primitive -> humanize -> paint -> review -> fix -> review -> submit\n\
+         \x20 submit fails until the model is seen twice and the score is 85 or more.\n\
          \n\
          Read docs/AI-GUIDE.md before you model."
     );
@@ -73,7 +91,10 @@ fn flag(args: &[String], name: &str) -> bool {
 }
 
 fn positional(args: &[String]) -> Option<&str> {
-    let takes_value = ["-o", "--out", "--detail", "--strength", "--seed", "--size", "--views"];
+    let takes_value = [
+        "-o", "--out", "--detail", "--strength", "--seed", "--size", "--views", "--add",
+        "--texture", "--fill", "--gradient", "--brush", "--speckle", "--count", "--fps",
+    ];
     let mut skip_next = false;
     for arg in args {
         if skip_next {
@@ -143,27 +164,27 @@ fn cmd_humanize(args: &[String]) -> i32 {
         settings.seed = value;
     }
 
-    let mut mesh = match obj::load(&input) {
-        Ok(mesh) => mesh,
+    let mut proj = match load_project(&input) {
+        Ok(proj) => proj,
         Err(err) => {
-            eprintln!("could not read {}: {err}", input.display());
+            eprintln!("{err}");
             return 1;
         }
     };
-    let before = quality::analyze(&mesh);
-    humanize::apply(&mut mesh, settings);
-    let after = quality::analyze(&mesh);
+    let before = quality::analyze(&proj.mesh);
+    humanize::apply(&mut proj.mesh, settings);
+    let after = quality::analyze(&proj.mesh);
 
-    if let Err(err) = obj::export(&mesh, &out) {
-        eprintln!("could not write {}: {err}", out.display());
+    if let Err(err) = write_project(&proj, &out) {
+        eprintln!("{err}");
         return 1;
     }
 
     println!("wrote {}", out.display());
-    println!("score {} -> {} | symmetry {:.4}% -> {:.4}% | detail {:.4}% -> {:.4}%",
+    println!("score {} -> {} | symmetry {:.3}% -> {:.3}% | bend {:.1} -> {:.1} deg",
         before.score, after.score,
         before.symmetry * 100.0, after.symmetry * 100.0,
-        before.detail * 100.0, after.detail * 100.0);
+        before.detail, after.detail);
     if !after.issues.is_empty() {
         println!("still open:");
         for issue in &after.issues {
@@ -178,14 +199,14 @@ fn cmd_check(args: &[String]) -> i32 {
         eprintln!("give a .obj file");
         return 2;
     };
-    let mesh = match obj::load(Path::new(input)) {
-        Ok(mesh) => mesh,
+    let proj = match load_project(Path::new(input)) {
+        Ok(proj) => proj,
         Err(err) => {
-            eprintln!("could not read {input}: {err}");
+            eprintln!("{err}");
             return 1;
         }
     };
-    let report = quality::analyze(&mesh);
+    let report = quality::analyze(&proj.mesh);
     if flag(args, "--json") {
         println!("{}", report.json());
     } else {
@@ -199,10 +220,10 @@ fn cmd_preview(args: &[String]) -> i32 {
         eprintln!("give a .obj file");
         return 2;
     };
-    let mesh = match obj::load(Path::new(input)) {
-        Ok(mesh) => mesh,
+    let proj = match load_project(Path::new(input)) {
+        Ok(proj) => proj,
         Err(err) => {
-            eprintln!("could not read {input}: {err}");
+            eprintln!("{err}");
             return 1;
         }
     };
@@ -210,13 +231,474 @@ fn cmd_preview(args: &[String]) -> i32 {
     let size = opt(args, "--size").and_then(|v| v.parse().ok()).unwrap_or(420);
     let views = opt(args, "--views").and_then(|v| v.parse().ok()).unwrap_or(4);
 
-    let (width, height, rgb) = preview::sheet(&mesh, size, views);
+    let tex = proj.texture();
+    let (width, height, rgb) = preview::sheet(&proj.mesh, size, views, tex.as_ref());
     if let Err(err) = preview::write_png(&out, width, height, &rgb) {
         eprintln!("could not write {}: {err}", out.display());
         return 1;
     }
     println!("wrote {} ({}x{}, {} views)", out.display(), width, height, views);
     0
+}
+
+fn is_sculpt(path: &Path) -> bool {
+    path.extension()
+        .map(|e| e.eq_ignore_ascii_case("sculpt"))
+        .unwrap_or(false)
+}
+
+fn load_project(path: &Path) -> Result<project::Project, String> {
+    if is_sculpt(path) {
+        project::Project::load(path).map_err(|e| format!("could not read {}: {e}", path.display()))
+    } else {
+        let mesh = obj::load(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let mut proj = project::Project::new(mesh);
+        proj.dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        Ok(proj)
+    }
+}
+
+fn write_project(proj: &project::Project, path: &Path) -> Result<(), String> {
+    if is_sculpt(path) {
+        proj.save(path)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))
+    } else {
+        obj::export(&proj.mesh, path)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))
+    }
+}
+
+fn all_vals(args: &[String], name: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == name)
+        .filter_map(|(i, _)| args.get(i + 1).cloned())
+        .collect()
+}
+
+fn cmd_paint(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let input = PathBuf::from(input);
+    let out = PathBuf::from(
+        opt(args, "-o")
+            .or_else(|| opt(args, "--out"))
+            .unwrap_or_else(|| default_output(&input, "painted")),
+    );
+    let mut proj = match load_project(&input) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    let fill = opt(args, "--fill").and_then(|v| texture::parse_color(&v));
+    let size = opt(args, "--size")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(proj.tex_size)
+        .clamp(64, 4096);
+
+    let mut tex = if let Some(path) = opt(args, "--texture") {
+        match texture::Texture::load(Path::new(&path)) {
+            Ok(tex) => tex,
+            Err(err) => {
+                eprintln!("could not read texture {path}: {err}");
+                return 1;
+            }
+        }
+    } else {
+        proj.texture()
+            .unwrap_or_else(|| texture::Texture::new(size, size, fill.unwrap_or([198, 176, 160])))
+    };
+
+    let mut ops = Vec::new();
+    if let Some(color) = fill {
+        ops.push(texture::PaintOp::Fill(color));
+    }
+    for value in all_vals(args, "--gradient") {
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() != 3 {
+            eprintln!("gradient needs axis,#a,#b (axis is x, y or z)");
+            return 2;
+        }
+        let axis = match parts[0].trim() {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            other => match other.parse::<usize>() {
+                Ok(v) if v < 3 => v,
+                _ => {
+                    eprintln!("gradient axis must be x, y or z");
+                    return 2;
+                }
+            },
+        };
+        let (Some(a), Some(b)) = (
+            texture::parse_color(parts[1]),
+            texture::parse_color(parts[2]),
+        ) else {
+            eprintln!("gradient colours must be hex, like #c8b0a0");
+            return 2;
+        };
+        ops.push(texture::PaintOp::Gradient { axis, a, b });
+    }
+    for value in all_vals(args, "--brush") {
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() != 5 {
+            eprintln!("brush needs x,y,z,radius,#hex");
+            return 2;
+        }
+        let numbers: Vec<f32> = parts[..4].iter().filter_map(|v| v.trim().parse().ok()).collect();
+        let Some(color) = texture::parse_color(parts[4]) else {
+            eprintln!("brush colour must be hex");
+            return 2;
+        };
+        if numbers.len() != 4 {
+            eprintln!("brush needs 4 numbers: x,y,z,radius");
+            return 2;
+        }
+        ops.push(texture::PaintOp::Brush {
+            point: Vec3::new(numbers[0], numbers[1], numbers[2]),
+            radius: numbers[3].max(1e-4),
+            color,
+            strength: 1.0,
+        });
+    }
+    for value in all_vals(args, "--speckle") {
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() < 2 {
+            eprintln!("speckle needs #hex,amount[,scale]");
+            return 2;
+        }
+        let Some(color) = texture::parse_color(parts[0]) else {
+            eprintln!("speckle colour must be hex");
+            return 2;
+        };
+        let amount = parts[1].trim().parse::<f32>().unwrap_or(0.4).clamp(0.0, 1.0);
+        let scale = parts
+            .get(2)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(6.0);
+        ops.push(texture::PaintOp::Speckle {
+            color,
+            amount,
+            scale,
+            seed: 3,
+        });
+    }
+
+    if ops.is_empty() {
+        eprintln!("no paint op given. use --fill, --gradient, --brush or --speckle");
+        return 2;
+    }
+
+    if proj.mesh.uvs.iter().all(|uv| uv.x == 0.0 && uv.y == 0.0) {
+        texture::unwrap(&mut proj.mesh);
+        println!("unwrapped: cylinder around Y");
+    }
+
+    texture::paint(&proj.mesh, &mut tex, &ops);
+    proj.tex_size = tex.width;
+    let dir = out
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    proj.dir = dir.clone();
+    let tex_path = dir.join(&proj.tex_name);
+    if let Err(err) = tex.save(&tex_path) {
+        eprintln!("could not write texture {}: {err}", tex_path.display());
+        return 1;
+    }
+
+    if is_sculpt(&out) {
+        if let Err(err) = proj.save(&out) {
+            eprintln!("could not write {}: {err}", out.display());
+            return 1;
+        }
+    } else if let Err(err) = obj::export_textured(&proj.mesh, &out, &proj.tex_name) {
+        eprintln!("could not write {}: {err}", out.display());
+        return 1;
+    }
+
+    let names: Vec<&str> = ops.iter().map(|op| op.name()).collect();
+    println!(
+        "painted {}: {} ({}x{}), texture at {}",
+        out.display(),
+        names.join(", "),
+        tex.width,
+        tex.height,
+        tex_path.display()
+    );
+    0
+}
+
+fn cmd_anim(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let input = PathBuf::from(input);
+    let out = PathBuf::from(
+        opt(args, "-o")
+            .or_else(|| opt(args, "--out"))
+            .unwrap_or_else(|| default_output(&input, "animated")),
+    );
+    let mut proj = match load_project(&input) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    if flag(args, "--clear") {
+        proj.keys.clear();
+    }
+    for value in all_vals(args, "--add") {
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() != 4 {
+            eprintln!("add needs op,amount,start,end like bend,0.4,0,2");
+            return 2;
+        }
+        let Some(op) = anim::Op::parse(parts[0].trim()) else {
+            eprintln!("unknown op {}. use bend, twist, wave or squash", parts[0]);
+            return 2;
+        };
+        let amount = parts[1].trim().parse::<f32>().unwrap_or(0.0);
+        let start = parts[2].trim().parse::<f32>().unwrap_or(0.0);
+        let end = parts[3].trim().parse::<f32>().unwrap_or(start + 1.0);
+        proj.keys.push(anim::Key {
+            start,
+            end,
+            op,
+            amount,
+        });
+    }
+    if let Some(v) = opt(args, "--fps").and_then(|v| v.parse().ok()) {
+        proj.fps = v;
+    }
+    if let Some(v) = opt(args, "--count").and_then(|v| v.parse().ok()) {
+        proj.frames = v;
+    }
+
+    let out = if is_sculpt(&out) {
+        out
+    } else {
+        out.with_extension("sculpt")
+    };
+    if let Err(err) = proj.save(&out) {
+        eprintln!("could not write {}: {err}", out.display());
+        return 1;
+    }
+
+    if proj.keys.is_empty() {
+        println!("wrote {} with no keys. add one with --add bend,0.4,0,2", out.display());
+    } else {
+        println!("wrote {} with {} key(s), {} fps, {} frames", out.display(), proj.keys.len(), proj.fps, proj.frames);
+        for key in &proj.keys {
+            println!("  {:.2}s-{:.2}s {} {}", key.start, key.end, key.op.name(), key.amount);
+        }
+    }
+    0
+}
+
+fn cmd_frames(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let proj = match load_project(Path::new(input)) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    if proj.keys.is_empty() {
+        eprintln!("no animation keys. add them first: anim <in> -o out.sculpt --add bend,0.4,0,2");
+        return 2;
+    }
+    let dir = PathBuf::from(opt(args, "-o").or_else(|| opt(args, "--out")).unwrap_or("frames".into()));
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("could not make {}: {err}", dir.display());
+        return 1;
+    }
+    let fps = opt(args, "--fps")
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(proj.fps)
+        .max(1.0);
+    let count = opt(args, "--count")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(proj.frames)
+        .max(1);
+
+    for i in 0..count {
+        let time = i as f32 / fps;
+        let mut mesh = proj.mesh.clone();
+        anim::deform(&mut mesh, &proj.keys, time);
+        let path = dir.join(format!("frame-{i:03}.obj"));
+        if let Err(err) = obj::export(&mesh, &path) {
+            eprintln!("could not write {}: {err}", path.display());
+            return 1;
+        }
+    }
+
+    let keys: Vec<String> = proj
+        .keys
+        .iter()
+        .map(|k| {
+            format!(
+                "{{\"start\":{:.3},\"end\":{:.3},\"op\":\"{}\",\"amount\":{:.4}}}",
+                k.start,
+                k.end,
+                k.op.name(),
+                k.amount
+            )
+        })
+        .collect();
+    let json = format!(
+        "{{\"fps\":{:.1},\"frames\":{},\"keys\":[{}]}}\n",
+        fps,
+        count,
+        keys.join(",")
+    );
+    let _ = std::fs::write(dir.join("animation.json"), json);
+
+    println!("wrote {} frames to {} ({:.0} fps)", count, dir.display(), fps);
+    println!("metadata: {}", dir.join("animation.json").display());
+    0
+}
+
+fn cmd_export(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let proj = match load_project(Path::new(input)) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let out = PathBuf::from(opt(args, "-o").or_else(|| opt(args, "--out")).unwrap_or("model.obj".into()));
+    let dir = out
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+
+    let tex = proj.texture();
+    let result = if tex.is_some() {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!("could not make {}: {err}", dir.display());
+            return 1;
+        }
+        if let Some(texture) = &tex {
+            if let Err(err) = texture.save(&dir.join(&proj.tex_name)) {
+                eprintln!("could not write texture: {err}");
+                return 1;
+            }
+        }
+        obj::export_textured(&proj.mesh, &out, &proj.tex_name)
+    } else {
+        obj::export(&proj.mesh, &out)
+    };
+
+    if let Err(err) = result {
+        eprintln!("could not write {}: {err}", out.display());
+        return 1;
+    }
+    println!("wrote {} ({} triangles)", out.display(), proj.mesh.indices.len());
+    if tex.is_some() {
+        println!("texture: {} + {}", out.with_extension("mtl").display(), dir.join(&proj.tex_name).display());
+    }
+    if !proj.keys.is_empty() {
+        println!("note: the animation is not in the OBJ. run `frames` for the animation.");
+    }
+    0
+}
+
+fn cmd_review(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let input = PathBuf::from(input);
+    let proj = match load_project(&input) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let size = opt(args, "--size").and_then(|v| v.parse().ok()).unwrap_or(420);
+    let preview_path = PathBuf::from(
+        opt(args, "-o")
+            .or_else(|| opt(args, "--out"))
+            .unwrap_or_else(|| default_output(&input, "preview").replace(".obj", ".png")),
+    );
+
+    let tex = proj.texture();
+    let (width, height, rgb) = preview::sheet(&proj.mesh, size, 4, tex.as_ref());
+    if let Err(err) = preview::write_png(&preview_path, width, height, &rgb) {
+        eprintln!("could not write {}: {err}", preview_path.display());
+        return 1;
+    }
+
+    let report = quality::analyze(&proj.mesh);
+    let path = review::review_path(&input);
+    let mut file = review::ReviewFile::load(&path);
+    let count = file.entries.len() + 1;
+    file.entries.push(review::Entry {
+        hash: review::model_hash(&proj.mesh),
+        score: report.score,
+        time: review::now(),
+        preview: preview_path.to_string_lossy().replace('\\', "/"),
+    });
+    if let Err(err) = file.save(&path) {
+        eprintln!("could not write {}: {err}", path.display());
+        return 1;
+    }
+
+    print!("{}", report.text());
+    println!("preview: {}", preview_path.display());
+    println!("review {count} saved to {}", path.display());
+    println!("Now open the picture and say what is wrong with the shape. Then fix it and review again.");
+    0
+}
+
+fn cmd_submit(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let path = PathBuf::from(input);
+    let proj = match load_project(&path) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let report = quality::analyze(&proj.mesh);
+    let verdict = review::judge(&path, &proj.mesh, report.score);
+    for line in &verdict.lines {
+        println!("- {line}");
+    }
+    if verdict.ok {
+        0
+    } else {
+        1
+    }
 }
 
 fn default_output(input: &Path, suffix: &str) -> String {
@@ -452,7 +934,8 @@ fn viewer() {
         }
 
         last_mouse = window.get_mouse_pos(MouseMode::Discard);
-        app.renderer.render(&app.mesh, &app.camera, app.wireframe, app.cursor);
+        app.renderer
+            .render(&app.mesh, &app.camera, app.wireframe, app.cursor, None);
 
         let title = format!(
             "Sculpt Studio | {} | size {:.2} | strength {:.2} | symmetry {} | tris {} | {:.0} fps",

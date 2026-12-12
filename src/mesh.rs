@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 #[derive(Clone)]
 pub struct Mesh {
     pub positions: Vec<Vec3>,
     pub colors: Vec<Vec3>,
+    pub uvs: Vec<Vec2>,
     pub indices: Vec<[u32; 3]>,
     pub normals: Vec<Vec3>,
     pub neighbors: Vec<Vec<u32>>,
@@ -13,10 +14,13 @@ pub struct Mesh {
 
 impl Mesh {
     pub fn new(positions: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Self {
-        let colors = vec![Vec3::new(0.82, 0.67, 0.57); positions.len()];
+        let count = positions.len();
+        let colors = vec![Vec3::new(0.82, 0.67, 0.57); count];
+        let uvs = vec![Vec2::ZERO; count];
         let mut mesh = Self {
             positions,
             colors,
+            uvs,
             indices,
             normals: Vec::new(),
             neighbors: Vec::new(),
@@ -69,6 +73,7 @@ impl Mesh {
         let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();
         let mut positions = self.positions.clone();
         let mut colors = self.colors.clone();
+        let mut uvs = self.uvs.clone();
         let mut triangles = Vec::with_capacity(self.indices.len() * 4);
 
         fn midpoint(
@@ -76,6 +81,7 @@ impl Mesh {
             b: u32,
             positions: &mut Vec<Vec3>,
             colors: &mut Vec<Vec3>,
+            uvs: &mut Vec<Vec2>,
             midpoints: &mut HashMap<(u32, u32), u32>,
         ) -> u32 {
             let key = if a < b { (a, b) } else { (b, a) };
@@ -85,15 +91,16 @@ impl Mesh {
             let index = positions.len() as u32;
             positions.push((positions[a as usize] + positions[b as usize]) * 0.5);
             colors.push((colors[a as usize] + colors[b as usize]) * 0.5);
+            uvs.push((uvs[a as usize] + uvs[b as usize]) * 0.5);
             midpoints.insert(key, index);
             index
         }
 
         for tri in &self.indices {
             let (a, b, c) = (tri[0], tri[1], tri[2]);
-            let ab = midpoint(a, b, &mut positions, &mut colors, &mut midpoints);
-            let bc = midpoint(b, c, &mut positions, &mut colors, &mut midpoints);
-            let ca = midpoint(c, a, &mut positions, &mut colors, &mut midpoints);
+            let ab = midpoint(a, b, &mut positions, &mut colors, &mut uvs, &mut midpoints);
+            let bc = midpoint(b, c, &mut positions, &mut colors, &mut uvs, &mut midpoints);
+            let ca = midpoint(c, a, &mut positions, &mut colors, &mut uvs, &mut midpoints);
             triangles.push([a, ab, ca]);
             triangles.push([b, bc, ab]);
             triangles.push([c, ca, bc]);
@@ -102,6 +109,7 @@ impl Mesh {
 
         self.positions = positions;
         self.colors = colors;
+        self.uvs = uvs;
         self.indices = triangles;
         self.rebuild();
     }

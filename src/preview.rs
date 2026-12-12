@@ -8,7 +8,12 @@ use crate::mesh::Mesh;
 use crate::render::{Camera, Renderer};
 
 /// Render four orbits into one picture. The AI uses this to see what it made.
-pub fn sheet(mesh: &Mesh, tile: usize, views: usize) -> (usize, usize, Vec<u8>) {
+pub fn sheet(
+    mesh: &Mesh,
+    tile: usize,
+    views: usize,
+    texture: Option<&crate::texture::Texture>,
+) -> (usize, usize, Vec<u8>) {
     let (min, max) = mesh.bounds();
     let center = (min + max) * 0.5;
     let diag = (max - min).length().max(1e-4);
@@ -25,7 +30,7 @@ pub fn sheet(mesh: &Mesh, tile: usize, views: usize) -> (usize, usize, Vec<u8>) 
             target: center,
         };
         let mut renderer = Renderer::new(tile, tile);
-        renderer.render(mesh, &camera, false, None);
+        renderer.render(mesh, &camera, false, None, texture);
         for y in 0..tile {
             for x in 0..tile {
                 let src = renderer.buffer[y * tile + x];
@@ -70,7 +75,7 @@ pub fn single_view(mesh: &Mesh, tile: usize, yaw_deg: f32) -> Vec<u8> {
         target: center,
     };
     let mut renderer = Renderer::new(tile, tile);
-    renderer.render(mesh, &camera, false, None);
+    renderer.render(mesh, &camera, false, None, None);
     let mut rgb = Vec::with_capacity(tile * tile * 3);
     for pixel in &renderer.buffer {
         rgb.push((pixel >> 16) as u8);

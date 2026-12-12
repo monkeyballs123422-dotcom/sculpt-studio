@@ -19,14 +19,22 @@ cargo build --release
 # 1. start from a clean base
 sculpt-studio primitive sphere -o base.obj --detail 48
 
-# 2. give it hand-made form
-sculpt-studio humanize base.obj -o step1.obj --strength 1.0 --seed 7
+# 2. give it hand-made form, and keep one work file from here on
+sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
 
-# 3. measure the machine tells
-sculpt-studio check step1.obj
+# 3. paint a texture
+sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
+  --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7'
 
-# 4. look at it from four views
-sculpt-studio preview step1.obj -o step1.png --size 480 --views 4
+# 4. add an animation
+sculpt-studio anim work.sculpt -o work.sculpt --add bend,0.45,0,1.5
+sculpt-studio frames work.sculpt -o reel --count 24 --fps 24
+
+# 5. look at it, twice, then hand it in
+sculpt-studio review work.sculpt -o r1.png --size 420
+sculpt-studio review work.sculpt -o r2.png --size 420
+sculpt-studio submit work.sculpt
+sculpt-studio export work.sculpt -o out/model.obj
 ```
 
 `check --json` prints the same report as one JSON object.
@@ -36,10 +44,19 @@ sculpt-studio preview step1.obj -o step1.png --size 480 --views 4
 | Command | What it does |
 | --- | --- |
 | `primitive sphere\|box\|capsule` | make a starting mesh |
-| `humanize <in.obj>` | five form passes: flow, section, asymmetry, settle, micro |
-| `check <in.obj>` | score and list the machine tells |
-| `preview <in.obj>` | render a four view PNG sheet |
+| `humanize <in>` | six form passes: flow, section, asymmetry, settle, relief, grain |
+| `paint <in>` | unwrap, paint fill/gradient/brush/speckle into a texture PNG |
+| `anim <in>` | add keyframes: bend, twist, wave, squash |
+| `frames <in>` | write one OBJ per animation frame plus `animation.json` |
+| `export <in.sculpt>` | write OBJ + MTL + texture PNG |
+| `review <in>` | render a preview, score it, and record that you looked |
+| `submit <in>` | fail unless the work was reviewed twice and scores 85+ |
+| `check <in>` | score and list the machine tells |
+| `preview <in>` | render a four view PNG sheet |
 | `view` | open the interactive viewer |
+
+Every command accepts `.obj` and `.sculpt`. Use `.sculpt` to keep the texture
+and the animation together.
 
 ## What the check measures
 
@@ -62,7 +79,11 @@ report.
 
 ## Source
 
-- `src/humanize.rs` - the five form passes
+- `src/humanize.rs` - the six form passes
+- `src/texture.rs` - unwrap, seam split, texture painting
+- `src/anim.rs` - keyframes and deformation
+- `src/project.rs` - the `.sculpt` save file
+- `src/review.rs` - the review record and the submit gate
 - `src/quality.rs` - the machine-tell report
 - `src/primitive.rs` - starting meshes
 - `src/preview.rs` - multi view render to PNG

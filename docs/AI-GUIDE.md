@@ -20,13 +20,38 @@ made. This guide and this tool fix that.
 
 ```bash
 sculpt-studio primitive sphere -o base.obj --detail 48
-sculpt-studio humanize base.obj -o step1.obj --strength 1.0 --seed 7
-sculpt-studio check step1.obj
-sculpt-studio preview step1.obj -o step1.png --size 480 --views 4
+sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
+sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
+  --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7' --size 1024
+sculpt-studio anim work.sculpt -o work.sculpt --add bend,0.45,0,1.5
+sculpt-studio frames work.sculpt -o reel --count 24 --fps 24
+sculpt-studio review work.sculpt -o r1.png --size 420
+sculpt-studio review work.sculpt -o r2.png --size 420
+sculpt-studio submit work.sculpt
 ```
 
-Then look at the picture, read the report, change the input, and run again.
-Do not call a model done until the score is 85 or more and no issue is left.
+Then look at the picture, read the report, fix the file in place, and run
+again. Do not call a model done until the score is 85 or more, no issue is
+left, and `submit` accepts it.
+
+## The gate
+
+`submit` is the point of the tool. It refuses the model until all of these
+are true:
+
+- the latest review points at the exact current model, by fingerprint
+- that exact model was reviewed at least twice
+- the review record holds at least two different versions of this file
+- the preview picture linked to the review still exists
+- the score is 85 or more
+
+So the work cannot be handed in unseen, and it cannot be a first try. Edit the
+same work file in place: pass `-o work.sculpt` on every step. If you rename
+the model, its review record starts again.
+
+After `review`, open the PNG. Write down three faults you can see. Fix them.
+Review again. The numbers do not see a bad silhouette, a pinched loop, or a
+face that reads wrong.
 
 ## How to read the report
 
@@ -65,13 +90,18 @@ is a defect, not a success.
 
 ## What the tool adds for you
 
-`humanize` runs five passes, in the order a hand works:
+`humanize` runs six passes, in the order a hand works:
 
 1. Flow: slow surface waves so the form is not perfectly still.
 2. Section: cross-sections drift away from perfect circles.
 3. Asymmetry: the two sides drift apart by a small amount.
 4. Settle: flat areas relax, sharp areas stay.
-5. Micro: fine relief with uneven strength, so it does not look stamped.
+5. Relief: medium waves, the marks a tool leaves.
+6. Grain: fine relief with uneven strength, so it is not stamped.
+
+`paint` unwraps the model in a cylinder around Y, splits the seam, and bakes
+colour into a PNG. `anim` stores keyframes of bend, twist, wave and squash;
+`frames` writes the animation out as one OBJ per frame with a JSON timeline.
 
 Each pass has a strength. `--strength 0.4` is a light touch, `1.0` is a normal
 hand, `2.0` is a rough, hand-built look. Above 2.0 the form falls apart.

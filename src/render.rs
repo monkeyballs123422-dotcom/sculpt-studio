@@ -88,7 +88,14 @@ impl Renderer {
         self.depth = vec![f32::MAX; width * height];
     }
 
-    pub fn render(&mut self, mesh: &Mesh, camera: &Camera, wireframe: bool, cursor: Option<(f32, f32, f32)>) {
+    pub fn render(
+        &mut self,
+        mesh: &Mesh,
+        camera: &Camera,
+        wireframe: bool,
+        cursor: Option<(f32, f32, f32)>,
+        texture: Option<&crate::texture::Texture>,
+    ) {
         // Background: soft vertical gradient.
         for y in 0..self.height {
             let t = y as f32 / self.height.max(1) as f32;
@@ -172,8 +179,19 @@ impl Renderer {
 
                     let normal = (mesh.normals[ia] * b0 + mesh.normals[ib] * b1 + mesh.normals[ic] * b2)
                         .normalize_or_zero();
-                    let base = (mesh.colors[ia] * b0 + mesh.colors[ib] * b1 + mesh.colors[ic] * b2) / sum;
-                    let albedo = base.clamp(Vec3::ZERO, Vec3::ONE);
+                    let base =
+                        (mesh.colors[ia] * b0 + mesh.colors[ib] * b1 + mesh.colors[ic] * b2) / sum;
+                    let albedo = match texture {
+                        Some(tex) => {
+                            let uv = (mesh.uvs[ia] * b0 + mesh.uvs[ib] * b1 + mesh.uvs[ic] * b2) / sum;
+                            let u = (uv.x.rem_euclid(1.0) * tex.width as f32) as usize;
+                            let v = ((1.0 - uv.y.rem_euclid(1.0)) * tex.height as f32) as usize;
+                            let pixel = tex.pixels[v.min(tex.height - 1) * tex.width + u.min(tex.width - 1)];
+                            Vec3::new(pixel[0] as f32, pixel[1] as f32, pixel[2] as f32) / 255.0
+                        }
+                        None => base,
+                    }
+                    .clamp(Vec3::ZERO, Vec3::ONE);
 
                     // Wrapped light: no hard terminator, so no false crease.
                     let diffuse = (normal.dot(light_a) * 0.5 + 0.5).powf(1.7);
