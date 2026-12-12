@@ -45,6 +45,49 @@ pub fn sheet(
     (width, tile, rgb)
 }
 
+/// One view, several moments, with the particles drawn over the model. This
+/// is how the AI sees the effect move before it hands the model in.
+pub fn fx_sheet(
+    mesh: &Mesh,
+    fx: &crate::particles::Particles,
+    tile: usize,
+    frames: usize,
+    fps: f32,
+    texture: Option<&crate::texture::Texture>,
+) -> (usize, usize, Vec<u8>) {
+    let (min, max) = mesh.bounds();
+    let center = (min + max) * 0.5;
+    let diag = (max - min).length().max(1e-4);
+    let frames = frames.clamp(1, 8);
+    let camera = Camera {
+        yaw: 35f32.to_radians(),
+        pitch: 0.12,
+        distance: diag * 1.45,
+        target: center,
+    };
+
+    let width = tile * frames;
+    let mut rgb = vec![0u8; width * tile * 3];
+    let mut renderer = Renderer::new(tile, tile);
+
+    for f in 0..frames {
+        let time = f as f32 / fps.max(1.0);
+        renderer.render(mesh, &camera, false, None, texture);
+        renderer.draw_dots(&camera, &fx.sample(time));
+        for y in 0..tile {
+            for x in 0..tile {
+                let src = renderer.buffer[y * tile + x];
+                let dst = (y * width + f * tile + x) * 3;
+                rgb[dst] = (src >> 16) as u8;
+                rgb[dst + 1] = (src >> 8) as u8;
+                rgb[dst + 2] = src as u8;
+            }
+        }
+    }
+
+    (width, tile, rgb)
+}
+
 pub fn write_png(path: &Path, width: usize, height: usize, rgb: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

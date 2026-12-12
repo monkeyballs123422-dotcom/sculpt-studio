@@ -61,6 +61,14 @@ struct Projected {
     z: f32,
 }
 
+/// One particle on screen. Emitted by the particle system.
+pub struct Dot {
+    pub pos: Vec3,
+    pub color: Vec3,
+    pub size: f32,
+    pub alpha: f32,
+}
+
 pub struct Renderer {
     pub buffer: Vec<u32>,
     pub depth: Vec<f32>,
@@ -243,6 +251,57 @@ impl Renderer {
         }
     }
 
+    /// Draw soft dots over the model. The depth buffer keeps the dots that sit
+    /// behind the model hidden, so the glow wraps around the form.
+    pub fn draw_dots(&mut self, camera: &Camera, dots: &[Dot]) {
+        let aspect = self.width as f32 / self.height as f32;
+        let view_proj = camera.projection(aspect) * camera.view();
+        let focal = (self.height as f32 * 0.5) / (0.75f32 * 0.5).tan();
+
+        for dot in dots {
+            let clip = view_proj * Vec4::new(dot.pos.x, dot.pos.y, dot.pos.z, 1.0);
+            if clip.w <= 0.05 {
+                continue;
+            }
+            let ndc = clip.truncate() / clip.w;
+            let sx = (ndc.x * 0.5 + 0.5) * self.width as f32;
+            let sy = (0.5 - ndc.y * 0.5) * self.height as f32;
+            let radius = (dot.size / clip.w * focal).max(0.8);
+            let glow = (radius * 2.2).max(2.0);
+            let reach = radius + glow;
+            let min_x = (sx - reach).floor().max(0.0) as usize;
+            let max_x = (sx + reach).ceil().min(self.width as f32 - 1.0).max(0.0) as usize;
+            let min_y = (sy - reach).floor().max(0.0) as usize;
+            let max_y = (sy + reach).ceil().min(self.height as f32 - 1.0).max(0.0) as usize;
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let dx = x as f32 + 0.5 - sx;
+                    let dy = y as f32 + 0.5 - sy;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist > reach {
+                        continue;
+                    }
+                    let index = y * self.width + x;
+                    if clip.w > self.depth[index] + 0.01 {
+                        continue;
+                    }
+                    let core = (1.0 - (dist / radius).min(1.0)).powf(0.6);
+                    let halo = (1.0 - (dist / reach).min(1.0)).powf(2.5) * 0.55;
+                    let alpha = ((core + halo) * dot.alpha).min(1.0);
+                    if alpha <= 0.002 {
+                        continue;
+                    }
+                    let old = unpack(self.buffer[index]);
+                    self.buffer[index] = pack(old * (1.0 - alpha) + (dot.color * 1.35).min(Vec3::ONE) * alpha);
+                }
+            }
+        }
+    }
+
     fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: u32) {
         let dx = (x1 - x0).abs();
         let dy = (y1 - y0).abs();
@@ -263,4 +322,12 @@ impl Renderer {
 fn pack(color: Vec3) -> u32 {
     let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     0xFF00_0000 | (to_byte(color.x) << 16) | (to_byte(color.y) << 8) | to_byte(color.z)
+}
+
+fn unpack(pixel: u32) -> Vec3 {
+    Vec3::new(
+        ((pixel >> 16) & 0xFF) as f32 / 255.0,
+        ((pixel >> 8) & 0xFF) as f32 / 255.0,
+        (pixel & 0xFF) as f32 / 255.0,
+    )
 }

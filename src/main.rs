@@ -1,10 +1,12 @@
 mod anim;
 mod brush;
+mod fbx;
 mod head;
 mod humanize;
 mod mesh;
 mod noise;
 mod obj;
+mod particles;
 mod preview;
 mod primitive;
 mod project;
@@ -34,6 +36,7 @@ fn main() {
         Some("humanize") => cmd_humanize(&args[1..]),
         Some("paint") => cmd_paint(&args[1..]),
         Some("anim") => cmd_anim(&args[1..]),
+        Some("particles") | Some("fx") => cmd_particles(&args[1..]),
         Some("frames") => cmd_frames(&args[1..]),
         Some("export") => cmd_export(&args[1..]),
         Some("review") => cmd_review(&args[1..]),
@@ -63,8 +66,12 @@ fn print_help() {
          \x20 sculpt-studio paint <in> -o out.sculpt [--fill #hex] [--gradient x,#a,#b]\n\
          \x20 \x20 \x20 [--brush x,y,z,radius,#hex] [--speckle #hex,amount,scale] [--size 1024]\n\
          \x20 sculpt-studio anim <in> -o out.sculpt [--add op,amount,start,end] [--clear]\n\
-         \x20 sculpt-studio frames <in> -o dir [--count 24] [--fps 24]\n\
-         \x20 sculpt-studio export <in.sculpt> -o model.obj\n\
+         \x20 sculpt-studio particles <in> [--look fireflies] [-o out.sculpt] [--png fx.png]\n\
+         \x20 \x20 \x20 [--shape shell] [--count 260] [--life 3.2] [--speed 0.1] [--size 0.03]\n\
+         \x20 \x20 \x20 [--color '#ffe28c'] [--color2 '#78ffaa'] [--gravity 0.02] [--turb 0.55]\n\
+         \x20 \x20 \x20 [--swirl 0.25] [--radius 1.0] [--seed 3] [--frames 4] [--off]\n\
+         \x20 sculpt-studio frames <in> -o dir [--count 24] [--fps 24] [--particles]\n\
+         \x20 sculpt-studio export <in.sculpt> -o model.obj | model.fbx\n\
          \x20 sculpt-studio review <in> [-o preview.png] [--size 420]\n\
          \x20 sculpt-studio submit <in>\n\
          \x20 sculpt-studio check <in> [--json]\n\
@@ -94,6 +101,8 @@ fn positional(args: &[String]) -> Option<&str> {
     let takes_value = [
         "-o", "--out", "--detail", "--strength", "--seed", "--size", "--views", "--add",
         "--texture", "--fill", "--gradient", "--brush", "--speckle", "--count", "--fps",
+        "--look", "--png", "--shape", "--life", "--speed", "--color", "--color2",
+        "--gravity", "--turb", "--swirl", "--radius", "--frames",
     ];
     let mut skip_next = false;
     for arg in args {
@@ -510,6 +519,140 @@ fn cmd_anim(args: &[String]) -> i32 {
     0
 }
 
+fn cmd_particles(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let input = PathBuf::from(input);
+    let mut proj = match load_project(&input) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    if flag(args, "--off") {
+        proj.fx = None;
+    } else {
+        let mut fx = proj.fx.clone().unwrap_or_default();
+        if let Some(look) = opt(args, "--look") {
+            match particles::preset(&look) {
+                Some(found) => fx = found,
+                None => {
+                    eprintln!("unknown look {look}.\nuse one of: {}\nor --off to remove the effect", particles::looks());
+                    return 2;
+                }
+            }
+        }
+        if let Some(value) = opt(args, "--shape") {
+            match particles::Shape::parse(&value) {
+                Some(shape) => fx.shape = shape,
+                None => {
+                    eprintln!("shape must be shell, ball, ring, line or disc");
+                    return 2;
+                }
+            }
+        }
+        if let Some(v) = opt(args, "--count").and_then(|v| v.parse::<usize>().ok()) {
+            fx.count = v.min(4000);
+        }
+        if let Some(v) = opt(args, "--life").and_then(|v| v.parse::<f32>().ok()) {
+            fx.life = v.max(0.05);
+        }
+        if let Some(v) = opt(args, "--speed").and_then(|v| v.parse::<f32>().ok()) {
+            fx.speed = v;
+        }
+        if let Some(v) = opt(args, "--size").and_then(|v| v.parse::<f32>().ok()) {
+            fx.size = v.max(0.0005);
+        }
+        if let Some(v) = opt(args, "--gravity").and_then(|v| v.parse::<f32>().ok()) {
+            fx.gravity = v;
+        }
+        if let Some(v) = opt(args, "--turb").and_then(|v| v.parse::<f32>().ok()) {
+            fx.turbulence = v.max(0.0);
+        }
+        if let Some(v) = opt(args, "--swirl").and_then(|v| v.parse::<f32>().ok()) {
+            fx.swirl = v;
+        }
+        if let Some(v) = opt(args, "--radius").and_then(|v| v.parse::<f32>().ok()) {
+            fx.radius = v.max(0.01);
+        }
+        if let Some(v) = opt(args, "--seed").and_then(|v| v.parse::<u32>().ok()) {
+            fx.seed = v;
+        }
+        for key in ["--color", "--color2"] {
+            if let Some(value) = opt(args, key) {
+                let Some(color) = texture::parse_color(&value) else {
+                    eprintln!("{key} must be hex, like #ffe28c");
+                    return 2;
+                };
+                if key == "--color" {
+                    fx.color_a = color;
+                } else {
+                    fx.color_b = color;
+                }
+            }
+        }
+        proj.fx = Some(fx);
+    }
+
+    let mut picture = None;
+    if let Some(fx) = &proj.fx {
+        let preview_flag = opt(args, "--png").or_else(|| {
+            opt(args, "-o").filter(|p| p.to_ascii_lowercase().ends_with(".png"))
+        });
+        if preview_flag.is_some() || !flag(args, "--no-png") {
+            let path = PathBuf::from(
+                preview_flag.unwrap_or_else(|| default_output(&input, "fx").replace(".obj", ".png")),
+            );
+            let tile = opt(args, "--size").and_then(|v| v.parse().ok()).unwrap_or(360);
+            let frames = opt(args, "--frames").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let tex = proj.texture();
+            let (width, height, rgb) =
+                preview::fx_sheet(&proj.mesh, fx, tile, frames, proj.fps, tex.as_ref());
+            if let Err(err) = preview::write_png(&path, width, height, &rgb) {
+                eprintln!("could not write {}: {err}", path.display());
+                return 1;
+            }
+            picture = Some(path);
+        }
+    }
+
+    if let Some(out) = opt(args, "-o").or_else(|| opt(args, "--out")) {
+        if !out.to_ascii_lowercase().ends_with(".png") {
+            let out = PathBuf::from(out);
+            let out = if out.extension().is_some() {
+                out
+            } else {
+                out.with_extension("sculpt")
+            };
+            if let Err(err) = proj.save(&out) {
+                eprintln!("could not write {}: {err}", out.display());
+                return 1;
+            }
+            println!("wrote {}", out.display());
+        }
+    }
+
+    match &proj.fx {
+        Some(fx) => {
+            println!(
+                "particles: {} look, {} of them, shape {}, life {:.1}s, size {:.3}",
+                fx.look, fx.count, fx.shape.name(), fx.life, fx.size
+            );
+            if let Some(path) = &picture {
+                println!("picture: {}", path.display());
+                println!("Open it and look at the motion. Then change --count, --speed or --swirl and look again.");
+            }
+            println!("next: frames <in> -o reel --particles   (bakes the particles into the animation)");
+        }
+        None => println!("particles removed"),
+    }
+    0
+}
+
 fn cmd_frames(args: &[String]) -> i32 {
     let Some(input) = positional(args) else {
         eprintln!("give an input file");
@@ -524,6 +667,11 @@ fn cmd_frames(args: &[String]) -> i32 {
     };
     if proj.keys.is_empty() {
         eprintln!("no animation keys. add them first: anim <in> -o out.sculpt --add bend,0.4,0,2");
+        return 2;
+    }
+    let with_fx = flag(args, "--particles");
+    if with_fx && proj.fx.is_none() {
+        eprintln!("this model has no particles yet. add them first:\n  sculpt-studio particles {} -o {} --look embers", input, input);
         return 2;
     }
     let dir = PathBuf::from(opt(args, "-o").or_else(|| opt(args, "--out")).unwrap_or("frames".into()));
@@ -544,6 +692,11 @@ fn cmd_frames(args: &[String]) -> i32 {
         let time = i as f32 / fps;
         let mut mesh = proj.mesh.clone();
         anim::deform(&mut mesh, &proj.keys, time);
+        if with_fx {
+            if let Some(fx) = &proj.fx {
+                mesh.append(&fx.bake(time));
+            }
+        }
         let path = dir.join(format!("frame-{i:03}.obj"));
         if let Err(err) = obj::export(&mesh, &path) {
             eprintln!("could not write {}: {err}", path.display());
@@ -571,9 +724,22 @@ fn cmd_frames(args: &[String]) -> i32 {
         keys.join(",")
     );
     let _ = std::fs::write(dir.join("animation.json"), json);
+    if let Some(fx) = &proj.fx {
+        if with_fx {
+            let text = format!(
+                "{{\"look\":\"{}\",\"shape\":\"{}\",\"count\":{},\"life\":{:.3},\"speed\":{:.3},\"size\":{:.4},\"gravity\":{:.3},\"turbulence\":{:.3},\"swirl\":{:.3},\"radius\":{:.3},\"seed\":{}}}\n",
+                fx.look, fx.shape.name(), fx.count, fx.life, fx.speed, fx.size,
+                fx.gravity, fx.turbulence, fx.swirl, fx.radius, fx.seed
+            );
+            let _ = std::fs::write(dir.join("particles.json"), text);
+        }
+    }
 
     println!("wrote {} frames to {} ({:.0} fps)", count, dir.display(), fps);
     println!("metadata: {}", dir.join("animation.json").display());
+    if with_fx {
+        println!("particles baked into every frame ({})", dir.join("particles.json").display());
+    }
     0
 }
 
@@ -597,6 +763,41 @@ fn cmd_export(args: &[String]) -> i32 {
         .to_path_buf();
 
     let tex = proj.texture();
+    let is_fbx = out
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("fbx"))
+        .unwrap_or(false);
+    if is_fbx {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!("could not make {}: {err}", dir.display());
+            return 1;
+        }
+        if let Err(err) = fbx::export(&proj.mesh, &out) {
+            eprintln!("could not write {}: {err}", out.display());
+            return 1;
+        }
+        println!(
+            "wrote {} ({} triangles, vertex colours)",
+            out.display(),
+            proj.mesh.indices.len()
+        );
+        if let Some(texture) = &tex {
+            let tex_path = dir.join(&proj.tex_name);
+            if let Err(err) = texture.save(&tex_path) {
+                eprintln!("could not write texture: {err}");
+                return 1;
+            }
+            println!(
+                "texture: {} (FBX does not pack it; add it as a base colour map)",
+                tex_path.display()
+            );
+        }
+        if !proj.keys.is_empty() {
+            println!("note: the animation is not in the FBX. run `frames` for the animation.");
+        }
+        return 0;
+    }
+
     let result = if tex.is_some() {
         if let Err(err) = std::fs::create_dir_all(&dir) {
             eprintln!("could not make {}: {err}", dir.display());

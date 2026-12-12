@@ -68,6 +68,20 @@ impl Mesh {
         self.neighbors = lists;
     }
 
+    /// Add another mesh to this one. Used to bake particle geometry into a
+    /// frame.
+    pub fn append(&mut self, other: &Mesh) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.colors.extend_from_slice(&other.colors);
+        self.uvs.extend_from_slice(&other.uvs);
+        for tri in &other.indices {
+            self.indices
+                .push([base + tri[0], base + tri[1], base + tri[2]]);
+        }
+        self.rebuild();
+    }
+
     /// Split every triangle into four. New vertices sit at edge midpoints.
     pub fn subdivide(&mut self) {
         let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();

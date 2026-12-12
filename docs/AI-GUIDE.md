@@ -24,7 +24,8 @@ sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
 sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
   --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7' --size 1024
 sculpt-studio anim work.sculpt -o work.sculpt --add bend,0.45,0,1.5
-sculpt-studio frames work.sculpt -o reel --count 24 --fps 24
+sculpt-studio particles work.sculpt -o work.sculpt --look embers --png fx.png
+sculpt-studio frames work.sculpt -o reel --count 24 --fps 24 --particles
 sculpt-studio review work.sculpt -o r1.png --size 420
 sculpt-studio review work.sculpt -o r2.png --size 420
 sculpt-studio submit work.sculpt
@@ -66,6 +67,33 @@ face that reads wrong.
 
 A score of 100 with symmetry 0.000 means the model is a perfect mirror. That
 is a defect, not a success.
+
+## Particles
+
+The effect must fit the model. A calm figure does not want a storm. Pick a look
+and then tune three things at most:
+
+```bash
+sculpt-studio particles work.sculpt -o work.sculpt --look embers \
+  --count 260 --speed 0.35 --size 0.022
+```
+
+Looks: `fireflies`, `embers`, `sparks`, `smoke`, `dust`, `orbit`, `storm`,
+`bloom`. Use `--off` to remove the effect. `--shape` picks where particles are
+born: `shell`, `ball`, `ring`, `line` or `disc`. `--gravity` with a negative
+number makes them rise. `--turb` bends the paths, `--swirl` turns them around
+the model, `--seed` gives a different set of paths.
+
+After every change, open the `--png` strip and look at it. Check these points:
+
+1. Do the particles sit in the space around the form, not inside it?
+2. Is the count right for the size of the model? Too many reads as a cloud,
+   not as particles.
+3. Does the motion have one clear direction, or is it noise everywhere?
+4. Do the particles hide any part of the model you want seen?
+
+`frames --particles` bakes the particles into the animation frames as real
+geometry, so any game engine or 3D tool can open them.
 
 ## Rules to follow while you model
 
@@ -130,6 +158,18 @@ issues: none
 
 Now the model has a hand-made read. Look at the preview and fix what the
 numbers cannot see: the shape itself, the silhouette, the proportions.
+
+## Hand the model over
+
+```bash
+sculpt-studio export work.sculpt -o out/model.fbx
+sculpt-studio export work.sculpt -o out/model.obj
+```
+
+The FBX is binary 7.4 and holds the mesh, normals, UVs, vertex colours and one
+material. Blender, Maya, Unity and Unreal open it. It does not pack the
+texture: the PNG is written next to the FBX, so add it as a base colour map.
+The OBJ comes with an MTL and the PNG.
 
 ## What this tool cannot do
 

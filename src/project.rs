@@ -6,13 +6,15 @@ use glam::Vec2;
 
 use crate::anim::{Key, Op};
 use crate::mesh::Mesh;
-use crate::texture::Texture;
+use crate::particles::{Particles, Shape};
+use crate::texture::{self, Texture};
 
 /// One project file holds the mesh, the animation and the texture name.
 /// The format is plain text, so an AI can open and read it.
 pub struct Project {
     pub mesh: Mesh,
     pub keys: Vec<Key>,
+    pub fx: Option<Particles>,
     pub tex_name: String,
     pub tex_size: usize,
     pub fps: f32,
@@ -25,6 +27,7 @@ impl Project {
         Self {
             mesh,
             keys: Vec::new(),
+            fx: None,
             tex_name: "texture.png".to_string(),
             tex_size: 1024,
             fps: 24.0,
@@ -58,6 +61,7 @@ impl Project {
                     project.fps = parts.next().and_then(|v| v.parse().ok()).unwrap_or(24.0);
                     project.frames = parts.next().and_then(|v| v.parse().ok()).unwrap_or(24);
                 }
+                Some("fx") => {} // parsed below with the body
                 Some("mesh") => {
                     count_v = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                     count_f = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -71,6 +75,11 @@ impl Project {
         for line in lines {
             let mut parts = line.split_whitespace();
             match parts.next() {
+                Some("fx") => {
+                    if let Some(fx) = parse_fx(parts) {
+                        project.fx = Some(fx);
+                    }
+                }
                 Some("v") => {
                     let values: Vec<f32> = parts.filter_map(|v| v.parse().ok()).collect();
                     if values.len() >= 3 {
@@ -167,6 +176,10 @@ impl Project {
                 key.amount
             ));
         }
+        if let Some(fx) = &self.fx {
+            out.push_str(&fx.line());
+            out.push('\n');
+        }
         let mut file = fs::File::create(path)?;
         file.write_all(out.as_bytes())
     }
@@ -183,4 +196,31 @@ impl Project {
             None
         }
     }
+}
+
+/// Read the `fx key=value ...` line written by `Project::save`.
+fn parse_fx<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<Particles> {
+    let mut fx = Particles::default();
+    let mut any = false;
+    for token in tokens {
+        let (key, value) = token.split_once('=')?;
+        match key {
+            "look" => fx.look = value.to_string(),
+            "shape" => fx.shape = Shape::parse(value)?,
+            "count" => fx.count = value.parse().ok()?,
+            "life" => fx.life = value.parse().ok()?,
+            "speed" => fx.speed = value.parse().ok()?,
+            "size" => fx.size = value.parse().ok()?,
+            "color" => fx.color_a = texture::parse_color(value)?,
+            "color2" => fx.color_b = texture::parse_color(value)?,
+            "gravity" => fx.gravity = value.parse().ok()?,
+            "turb" => fx.turbulence = value.parse().ok()?,
+            "swirl" => fx.swirl = value.parse().ok()?,
+            "radius" => fx.radius = value.parse().ok()?,
+            "seed" => fx.seed = value.parse().ok()?,
+            _ => {}
+        }
+        any = true;
+    }
+    any.then_some(fx)
 }

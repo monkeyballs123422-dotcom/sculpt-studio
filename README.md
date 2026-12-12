@@ -26,15 +26,17 @@ sculpt-studio humanize base.obj -o work.sculpt --strength 1.0 --seed 7
 sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
   --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7'
 
-# 4. add an animation
+# 4. add an animation and particles
 sculpt-studio anim work.sculpt -o work.sculpt --add bend,0.45,0,1.5
-sculpt-studio frames work.sculpt -o reel --count 24 --fps 24
+sculpt-studio particles work.sculpt -o work.sculpt --look embers --png fx.png
+sculpt-studio frames work.sculpt -o reel --count 24 --fps 24 --particles
 
 # 5. look at it, twice, then hand it in
 sculpt-studio review work.sculpt -o r1.png --size 420
 sculpt-studio review work.sculpt -o r2.png --size 420
 sculpt-studio submit work.sculpt
 sculpt-studio export work.sculpt -o out/model.obj
+sculpt-studio export work.sculpt -o out/model.fbx
 ```
 
 `check --json` prints the same report as one JSON object.
@@ -47,8 +49,9 @@ sculpt-studio export work.sculpt -o out/model.obj
 | `humanize <in>` | six form passes: flow, section, asymmetry, settle, relief, grain |
 | `paint <in>` | unwrap, paint fill/gradient/brush/speckle into a texture PNG |
 | `anim <in>` | add keyframes: bend, twist, wave, squash |
+| `particles <in>` | add a particle effect: a look, or one setting at a time |
 | `frames <in>` | write one OBJ per animation frame plus `animation.json` |
-| `export <in.sculpt>` | write OBJ + MTL + texture PNG |
+| `export <in.sculpt>` | write OBJ + MTL + texture PNG, or a binary FBX |
 | `review <in>` | render a preview, score it, and record that you looked |
 | `submit <in>` | fail unless the work was reviewed twice and scores 85+ |
 | `check <in>` | score and list the machine tells |
@@ -57,6 +60,44 @@ sculpt-studio export work.sculpt -o out/model.obj
 
 Every command accepts `.obj` and `.sculpt`. Use `.sculpt` to keep the texture
 and the animation together.
+
+## Particles
+
+A whole effect is one word:
+
+```bash
+sculpt-studio particles work.sculpt -o work.sculpt --look sparks --png fx.png
+```
+
+Looks: `fireflies`, `embers`, `sparks`, `smoke`, `dust`, `orbit`, `storm`,
+`bloom`. Each look sets the shape, the count, the life, the speed, the two
+colours, gravity, turbulence and swirl. Change any of them on the same command:
+
+```bash
+sculpt-studio particles work.sculpt -o work.sculpt --look orbit \
+  --count 500 --speed 0.4 --size 0.02 --color '#ffe8a0' --swirl 2.0
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--shape shell\|ball\|ring\|line\|disc` | where the particles start |
+| `--count N` | how many, up to 4000 |
+| `--life S` | how long one particle lives, in seconds |
+| `--speed S` | how far it moves per second, in model units |
+| `--size S` | dot size in model units |
+| `--color`, `--color2` | colour at birth and at death |
+| `--gravity G` | down pull; a negative number makes them rise |
+| `--turb` | how much noise bends the path |
+| `--swirl` | spin around the model |
+| `--radius` | size of the start shape |
+| `--seed N` | a different set of random paths |
+| `--off` | remove the effect |
+
+![storm particles around a painted sphere](examples/particles.png)
+
+`--png` writes a strip of frames so you can look at the motion. The settings
+are saved in the `.sculpt` file. `frames --particles` bakes the particles into
+the animation as real geometry, and writes `particles.json` next to it.
 
 ## What the check measures
 
@@ -82,6 +123,8 @@ report.
 - `src/humanize.rs` - the six form passes
 - `src/texture.rs` - unwrap, seam split, texture painting
 - `src/anim.rs` - keyframes and deformation
+- `src/particles.rs` - the particle system
+- `src/fbx.rs` - binary FBX 7.4 write
 - `src/project.rs` - the `.sculpt` save file
 - `src/review.rs` - the review record and the submit gate
 - `src/quality.rs` - the machine-tell report
@@ -96,3 +139,8 @@ report.
 
 The tool does not design the model. It does not judge beauty or function. It
 adds form and it measures machine tells. The shape stays the job of the caller.
+
+The FBX holds the mesh, the normals, the UVs, the vertex colours and one
+material. It does not pack the texture: the PNG is written next to the FBX, so
+add it as a base colour map. It does not hold the animation. Baked particle
+frames go out as OBJ files from `frames --particles`.
