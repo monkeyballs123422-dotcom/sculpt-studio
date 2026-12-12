@@ -1,0 +1,15 @@
+[package]
+name = "sculpt-studio"
+version = "0.1.0"
+edition = "2021"
+description = "A Rust 3D sculpting studio for making human-looking models"
+
+[dependencies]
+minifb = "0.25"
+glam = "0.27"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

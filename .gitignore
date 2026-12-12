@@ -1,0 +1,4 @@
+/target
+/exports
+*.obj.bak
+.DS_Store
