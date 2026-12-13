@@ -217,6 +217,9 @@ fn parse_fx<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<Particles> {
             "turb" => fx.turbulence = value.parse().ok()?,
             "swirl" => fx.swirl = value.parse().ok()?,
             "radius" => fx.radius = value.parse().ok()?,
+            "lift" => fx.lift = value.parse().ok()?,
+            "streak" => fx.streak = value.parse().ok()?,
+            "glow" => fx.glow = value.parse().ok()?,
             "seed" => fx.seed = value.parse().ok()?,
             _ => {}
         }

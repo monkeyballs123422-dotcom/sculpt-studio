@@ -36,6 +36,7 @@ fn main() {
         Some("primitive") => cmd_primitive(&args[1..]),
         Some("form") => cmd_form(&args[1..]),
         Some("humanize") => cmd_humanize(&args[1..]),
+        Some("unwrap") => cmd_unwrap(&args[1..]),
         Some("paint") => cmd_paint(&args[1..]),
         Some("anim") => cmd_anim(&args[1..]),
         Some("particles") | Some("fx") => cmd_particles(&args[1..]),
@@ -64,15 +65,19 @@ fn print_help() {
          \n\
          USAGE\n\
          \x20 sculpt-studio primitive <sphere|box|capsule> [-o model.obj] [--detail N]\n\
-         \x20 sculpt-studio form <figure|creature|vase|totem|rock> [-o model.obj] [--res 96]\n\
-         \x20 sculpt-studio humanize <in> [-o out] [--strength 1.0] [--seed 7]\n\
+         \x20 sculpt-studio form <figure|creature|mug|vase|totem|rock> [-o model.obj] [--res 96]\n\
+         \x20 sculpt-studio humanize <in> [-o out] [--strength 1.0] [--seed 7] [--clay] [--no-round]\n\
+         \x20 sculpt-studio unwrap <in> [-o out.sculpt] [--method box|cylinder]\n\
          \x20 sculpt-studio paint <in> -o out.sculpt [--fill #hex] [--gradient x,#a,#b]\n\
          \x20 \x20 \x20 [--brush x,y,z,radius,#hex] [--speckle #hex,amount,scale] [--size 1024]\n\
          \x20 sculpt-studio anim <in> -o out.sculpt [--add op,amount,start,end] [--clear]\n\
          \x20 sculpt-studio particles <in> [--look fireflies] [-o out.sculpt] [--png fx.png]\n\
          \x20 \x20 \x20 [--shape shell] [--count 260] [--life 3.2] [--speed 0.1] [--size 0.03]\n\
          \x20 \x20 \x20 [--color '#ffe28c'] [--color2 '#78ffaa'] [--gravity 0.02] [--turb 0.55]\n\
-         \x20 \x20 \x20 [--swirl 0.25] [--radius 1.0] [--seed 3] [--frames 4] [--off]\n\
+         \x20 \x20 \x20 [--swirl 0.25] [--radius 1.0] [--lift 0] [--streak 0.06] [--glow 1.0]\n\
+         \x20 \x20 \x20 [--seed 3] [--frames 4] [--tile 360] [--off]   looks: fireflies\n\
+         \x20 \x20 \x20 embers sparks smoke\n\
+         \x20 \x20 \x20 dust orbit storm bloom rain snow magic spirit vortex plasma\n\
          \x20 sculpt-studio frames <in> -o dir [--count 24] [--fps 24] [--particles]\n\
          \x20 sculpt-studio export <in.sculpt> -o model.obj | model.fbx\n\
          \x20 sculpt-studio review <in> [-o preview.png] [--size 420]\n\
@@ -82,7 +87,7 @@ fn print_help() {
          \x20 sculpt-studio view\n\
          \n\
          WORKFLOW\n\
-         \x20 form -> humanize -> paint -> review -> fix -> review -> submit\n\
+         \x20 form -> humanize -> unwrap -> paint -> review -> fix -> review -> submit\n\
          \x20 a plain primitive is a start only. `form` makes a whole shape.\n\
          \x20 submit fails until the model is seen twice and the score is 85 or more.\n\
          \n\
@@ -106,7 +111,8 @@ fn positional(args: &[String]) -> Option<&str> {
         "-o", "--out", "--detail", "--strength", "--seed", "--size", "--views", "--add",
         "--texture", "--fill", "--gradient", "--brush", "--speckle", "--count", "--fps",
         "--look", "--png", "--shape", "--life", "--speed", "--color", "--color2",
-        "--gravity", "--turb", "--swirl", "--radius", "--frames", "--res",
+        "--gravity", "--turb", "--swirl", "--radius", "--frames", "--res", "--fair",
+        "--asymmetry", "--method", "--unwrap",
     ];
     let mut skip_next = false;
     for arg in args {
@@ -224,6 +230,19 @@ fn cmd_humanize(args: &[String]) -> i32 {
     if let Some(value) = opt(args, "--seed").and_then(|v| v.parse().ok()) {
         settings.seed = value;
     }
+    if let Some(value) = opt(args, "--fair").and_then(|v| v.parse().ok()) {
+        settings.fair = value;
+    }
+    if let Some(value) = opt(args, "--asymmetry").and_then(|v| v.parse().ok()) {
+        settings.asymmetry = value;
+    }
+    if flag(args, "--clay") {
+        settings.clay = true;
+    }
+    if flag(args, "--no-round") {
+        settings.round = 0.0;
+        settings.settle = 0.0;
+    }
 
     let mut proj = match load_project(&input) {
         Ok(proj) => proj,
@@ -252,6 +271,58 @@ fn cmd_humanize(args: &[String]) -> i32 {
             println!("- {issue}");
         }
     }
+    0
+}
+
+fn cmd_unwrap(args: &[String]) -> i32 {
+    let Some(input) = positional(args) else {
+        eprintln!("give an input file");
+        return 2;
+    };
+    let input = PathBuf::from(input);
+    let out = PathBuf::from(
+        opt(args, "-o")
+            .or_else(|| opt(args, "--out"))
+            .unwrap_or_else(|| default_output(&input, "uv").replace(".obj", ".sculpt")),
+    );
+    let name = opt(args, "--method").unwrap_or_else(|| "box".into());
+    let Some(method) = texture::Unwrap::parse(&name) else {
+        eprintln!("unknown unwrap method {name}. use box or cylinder");
+        return 2;
+    };
+
+    let mut proj = match load_project(&input) {
+        Ok(proj) => proj,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let before = quality::uv_stretch(&proj.mesh);
+    let verts = proj.mesh.positions.len();
+    texture::unwrap_method(&mut proj.mesh, method);
+    let after = quality::uv_stretch(&proj.mesh);
+
+    if let Err(err) = write_project(&proj, &out) {
+        eprintln!("{err}");
+        return 1;
+    }
+    let show = |v: Option<f32>| match v {
+        Some(s) => format!("{s:.3}"),
+        None => "none".to_string(),
+    };
+    println!(
+        "wrote {} ({} method)",
+        out.display(),
+        method.name()
+    );
+    println!(
+        "vertices {verts} -> {} | texture stretch {} -> {}",
+        proj.mesh.positions.len(),
+        show(before),
+        show(after)
+    );
+    println!("next: sculpt-studio paint {} -o work.sculpt --fill '#cccccc'", out.display());
     0
 }
 
@@ -460,9 +531,18 @@ fn cmd_paint(args: &[String]) -> i32 {
         return 2;
     }
 
-    if proj.mesh.uvs.iter().all(|uv| uv.x == 0.0 && uv.y == 0.0) {
-        texture::unwrap(&mut proj.mesh);
-        println!("unwrapped: cylinder around Y");
+    let method = opt(args, "--unwrap").unwrap_or_else(|| "cylinder".into());
+    let Some(method) = texture::Unwrap::parse(&method) else {
+        eprintln!("unknown unwrap method {method}. use box or cylinder");
+        return 2;
+    };
+    let bare = proj.mesh.uvs.iter().all(|uv| uv.x == 0.0 && uv.y == 0.0);
+    if bare || flag(args, "--unwrap") {
+        if !bare {
+            eprintln!("note: the mesh already had a UV map. it was replaced.");
+        }
+        texture::unwrap_method(&mut proj.mesh, method);
+        println!("unwrapped: {}", method.name());
     }
 
     texture::paint(&proj.mesh, &mut tex, &ops);
@@ -631,6 +711,15 @@ fn cmd_particles(args: &[String]) -> i32 {
         if let Some(v) = opt(args, "--radius").and_then(|v| v.parse::<f32>().ok()) {
             fx.radius = v.max(0.01);
         }
+        if let Some(v) = opt(args, "--lift").and_then(|v| v.parse::<f32>().ok()) {
+            fx.lift = v;
+        }
+        if let Some(v) = opt(args, "--streak").and_then(|v| v.parse::<f32>().ok()) {
+            fx.streak = v.clamp(0.0, 1.2);
+        }
+        if let Some(v) = opt(args, "--glow").and_then(|v| v.parse::<f32>().ok()) {
+            fx.glow = v.clamp(0.0, 3.0);
+        }
         if let Some(v) = opt(args, "--seed").and_then(|v| v.parse::<u32>().ok()) {
             fx.seed = v;
         }
@@ -659,7 +748,7 @@ fn cmd_particles(args: &[String]) -> i32 {
             let path = PathBuf::from(
                 preview_flag.unwrap_or_else(|| default_output(&input, "fx").replace(".obj", ".png")),
             );
-            let tile = opt(args, "--size").and_then(|v| v.parse().ok()).unwrap_or(360);
+            let tile = opt(args, "--tile").and_then(|v| v.parse().ok()).unwrap_or(360);
             let frames = opt(args, "--frames").and_then(|v| v.parse().ok()).unwrap_or(4);
             let tex = proj.texture();
             let (width, height, rgb) =
@@ -691,8 +780,8 @@ fn cmd_particles(args: &[String]) -> i32 {
     match &proj.fx {
         Some(fx) => {
             println!(
-                "particles: {} look, {} of them, shape {}, life {:.1}s, size {:.3}",
-                fx.look, fx.count, fx.shape.name(), fx.life, fx.size
+                "particles: {} look, {} of them, shape {}, life {:.1}s, size {:.3}, streak {:.2}s, glow {:.2}",
+                fx.look, fx.count, fx.shape.name(), fx.life, fx.size, fx.streak, fx.glow
             );
             if let Some(path) = &picture {
                 println!("picture: {}", path.display());
@@ -779,9 +868,10 @@ fn cmd_frames(args: &[String]) -> i32 {
     if let Some(fx) = &proj.fx {
         if with_fx {
             let text = format!(
-                "{{\"look\":\"{}\",\"shape\":\"{}\",\"count\":{},\"life\":{:.3},\"speed\":{:.3},\"size\":{:.4},\"gravity\":{:.3},\"turbulence\":{:.3},\"swirl\":{:.3},\"radius\":{:.3},\"seed\":{}}}\n",
+                "{{\"look\":\"{}\",\"shape\":\"{}\",\"count\":{},\"life\":{:.3},\"speed\":{:.3},\"size\":{:.4},\"gravity\":{:.3},\"turbulence\":{:.3},\"swirl\":{:.3},\"radius\":{:.3},\"lift\":{:.3},\"streak\":{:.3},\"glow\":{:.3},\"seed\":{}}}\n",
                 fx.look, fx.shape.name(), fx.count, fx.life, fx.speed, fx.size,
-                fx.gravity, fx.turbulence, fx.swirl, fx.radius, fx.seed
+                fx.gravity, fx.turbulence, fx.swirl, fx.radius, fx.lift, fx.streak, fx.glow,
+                fx.seed
             );
             let _ = std::fs::write(dir.join("particles.json"), text);
         }
@@ -943,7 +1033,9 @@ fn cmd_submit(args: &[String]) -> i32 {
         }
     };
     let report = quality::analyze(&proj.mesh);
-    let verdict = review::judge(&path, &proj.mesh, report.score);
+    let uv = proj.mesh.uvs.iter().any(|uv| uv.x != 0.0 || uv.y != 0.0);
+    let texture = proj.texture_path().exists();
+    let verdict = review::judge(&path, &proj.mesh, report.score, uv, texture);
     for line in &verdict.lines {
         println!("- {line}");
     }

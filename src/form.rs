@@ -247,6 +247,19 @@ const VASE: [(f32, f32); 9] = [
 
 const VASE_MOUTH: [(f32, f32); 3] = [(0.0, 0.16), (0.5, 0.235), (1.0, 0.305)];
 
+const MUG_WALL: [(f32, f32); 8] = [
+    (0.00, 0.330),
+    (0.02, 0.388),
+    (0.06, 0.400),
+    (0.45, 0.412),
+    (0.80, 0.420),
+    (0.94, 0.432),
+    (0.98, 0.436),
+    (1.00, 0.424),
+];
+
+const MUG_HOLLOW: [(f32, f32); 4] = [(0.0, 0.308), (0.4, 0.326), (0.85, 0.338), (1.0, 0.334)];
+
 const TOTEM: [(f32, f32); 12] = [
     (0.00, 0.26),
     (0.03, 0.33),
@@ -575,6 +588,35 @@ pub fn shape(name: &str, seed: u32) -> Option<Shape> {
             shape.warp.twist = 0.18;
             shape.warp.lump = 0.010;
         }
+        "mug" => {
+            // A cup: a turned wall with a hollow inside and a handle that
+            // grows out of the side. The handle is a chain of capsules.
+            shape.parts = vec![Part::Lathe {
+                y0: -0.5,
+                y1: 0.5,
+                keys: &MUG_WALL,
+            }];
+            shape.carves = vec![Part::Lathe {
+                y0: -0.36,
+                y1: 0.72,
+                keys: &MUG_HOLLOW,
+            }];
+            let (cx, cy, arc_r) = (0.56f32, 0.0f32, 0.30f32);
+            let start = 132f32.to_radians();
+            let segs = 28;
+            for i in 0..segs {
+                let a0 = -start + (2.0 * start) * i as f32 / segs as f32;
+                let a1 = -start + (2.0 * start) * (i + 1) as f32 / segs as f32;
+                shape.parts.push(Part::Capsule {
+                    a: Vec3::new(cx + arc_r * a0.cos(), cy + arc_r * a0.sin(), 0.0),
+                    b: Vec3::new(cx + arc_r * a1.cos(), cy + arc_r * a1.sin(), 0.0),
+                    r: 0.075,
+                });
+            }
+            shape.blend = 0.045;
+            shape.carve_blend = 0.018;
+            shape.warp.lump = 0.004;
+        }
         "totem" => {
             shape.parts = vec![Part::Lathe {
                 y0: -1.0,
@@ -640,7 +682,7 @@ pub fn shape(name: &str, seed: u32) -> Option<Shape> {
 }
 
 pub fn names() -> &'static str {
-    "figure, creature, vase, totem, rock"
+    "figure, creature, mug, vase, totem, rock"
 }
 
 // ---------------------------------------------------------------------------

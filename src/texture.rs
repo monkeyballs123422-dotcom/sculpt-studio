@@ -176,6 +176,139 @@ impl PaintOp {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Unwrap {
+    Cylinder,
+    Box,
+}
+
+impl Unwrap {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "cylinder" | "cyl" => Some(Unwrap::Cylinder),
+            "box" | "cube" => Some(Unwrap::Box),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Unwrap::Cylinder => "cylinder",
+            Unwrap::Box => "box",
+        }
+    }
+}
+
+pub fn unwrap_method(mesh: &mut Mesh, method: Unwrap) {
+    match method {
+        Unwrap::Cylinder => unwrap(mesh),
+        Unwrap::Box => unwrap_box(mesh),
+    }
+}
+
+/// Box unwrap: six flat projections, packed into one atlas. Each group keeps
+/// one scale, so the texel density is the same all over the model. Curved
+/// parts still stretch a little, but there is no pinch at a pole and no
+/// stretched ring, which is what a cylinder unwrap gives on a round shape.
+pub fn unwrap_box(mesh: &mut Mesh) {
+    let (min, max) = mesh.bounds();
+    let center = (min + max) * 0.5;
+
+    let mut groups = vec![0usize; mesh.indices.len()];
+    let mut lo = [Vec2::splat(f32::MAX); 6];
+    let mut hi = [Vec2::splat(f32::MIN); 6];
+
+    for (t, tri) in mesh.indices.iter().enumerate() {
+        let a = mesh.positions[tri[0] as usize];
+        let b = mesh.positions[tri[1] as usize];
+        let c = mesh.positions[tri[2] as usize];
+        let n = (b - a).cross(c - a);
+        let an = n.abs();
+        let g = if an.x >= an.y && an.x >= an.z {
+            if n.x >= 0.0 { 0 } else { 1 }
+        } else if an.y >= an.z {
+            if n.y >= 0.0 { 2 } else { 3 }
+        } else if n.z >= 0.0 {
+            4
+        } else {
+            5
+        };
+        groups[t] = g;
+        for &i in tri {
+            let q = box_project(mesh.positions[i as usize] - center, g);
+            lo[g] = lo[g].min(q);
+            hi[g] = hi[g].max(q);
+        }
+    }
+
+    let mut extent = 1e-5f32;
+    for g in 0..6 {
+        if hi[g].x >= lo[g].x {
+            extent = extent.max((hi[g] - lo[g]).max_element());
+        }
+    }
+
+    // Six cells: three across, two down.
+    let (cw, ch) = (1.0 / 3.0, 1.0 / 2.0);
+    let pad = 0.012f32;
+    let scale = ((cw - 2.0 * pad).min(ch - 2.0 * pad) / extent).max(1e-6);
+    let mut origin = [Vec2::ZERO; 6];
+    for g in 0..6 {
+        if hi[g].x < lo[g].x {
+            continue;
+        }
+        let cell = Vec2::new(
+            (g % 3) as f32 * cw,
+            (g / 3) as f32 * ch,
+        );
+        let span = (hi[g] - lo[g]) * scale;
+        origin[g] = cell + Vec2::new((cw - span.x) * 0.5, (ch - span.y) * 0.5);
+    }
+
+    let mut map: std::collections::HashMap<(u32, usize), u32> = std::collections::HashMap::new();
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::with_capacity(mesh.indices.len());
+
+    for (t, tri) in mesh.indices.iter().enumerate() {
+        let g = groups[t];
+        let mut out = [0u32; 3];
+        for (k, &i) in tri.iter().enumerate() {
+            if let Some(&index) = map.get(&(i, g)) {
+                out[k] = index;
+                continue;
+            }
+            let p = mesh.positions[i as usize];
+            let uv = box_project(p - center, g) * scale + origin[g];
+            positions.push(p);
+            colors.push(mesh.colors[i as usize]);
+            uvs.push(uv);
+            let index = (positions.len() - 1) as u32;
+            map.insert((i, g), index);
+            out[k] = index;
+        }
+        indices.push(out);
+    }
+
+    mesh.positions = positions;
+    mesh.colors = colors;
+    mesh.uvs = uvs;
+    mesh.indices = indices;
+    mesh.rebuild();
+}
+
+fn box_project(p: Vec3, group: usize) -> Vec2 {
+    match group {
+        0 => Vec2::new(-p.z, p.y), // +X
+        1 => Vec2::new(p.z, p.y),  // -X
+        2 => Vec2::new(p.x, -p.z), // +Y
+        3 => Vec2::new(p.x, p.z),  // -Y
+        4 => Vec2::new(p.x, p.y),  // +Z
+        _ => Vec2::new(-p.x, p.y), // -Z
+    }
+}
+
 /// Cylindrical unwrap around Y. Good for bodies, heads and props.
 pub fn unwrap(mesh: &mut Mesh) {
     let (min, max) = mesh.bounds();
@@ -240,6 +373,7 @@ fn split_seam(mesh: &mut Mesh) {
 /// and the paint ops decide its colour there.
 pub fn paint(mesh: &Mesh, texture: &mut Texture, ops: &[PaintOp]) {
     let bounds = mesh.bounds();
+    let mut painted = vec![false; texture.width * texture.height];
     for tri in &mesh.indices {
         let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         let (ua, ub, uc) = (mesh.uvs[ia], mesh.uvs[ib], mesh.uvs[ic]);
@@ -249,14 +383,20 @@ pub fn paint(mesh: &Mesh, texture: &mut Texture, ops: &[PaintOp]) {
             mesh.positions[ic],
         );
 
-        let min_x = (ua.x.min(ub.x).min(uc.x).rem_euclid(1.0) * texture.width as f32)
+        let min_x = (ua.x.min(ub.x).min(uc.x).clamp(0.0, 1.0) * texture.width as f32)
             .floor()
             .max(0.0) as usize;
-        let max_x = ((ua.x.max(ub.x).max(uc.x).rem_euclid(1.0)) * texture.width as f32)
+        let max_x = ((ua.x.max(ub.x).max(uc.x).clamp(0.0, 1.0)) * texture.width as f32)
             .ceil()
             .min(texture.width as f32 - 1.0) as usize;
-        let min_y = (ua.y.min(ub.y).min(uc.y) * texture.height as f32).floor().max(0.0) as usize;
-        let max_y = ((ua.y.max(ub.y).max(uc.y)) * texture.height as f32).ceil().min(texture.height as f32 - 1.0) as usize;
+        // v runs up the model, rows run down the picture, so v is flipped here
+        // in the same way the renderer reads the picture.
+        let min_y = ((1.0 - ua.y.max(ub.y).max(uc.y)).clamp(0.0, 1.0) * texture.height as f32)
+            .floor()
+            .max(0.0) as usize;
+        let max_y = ((1.0 - ua.y.min(ub.y).min(uc.y)).clamp(0.0, 1.0) * texture.height as f32)
+            .ceil()
+            .min(texture.height as f32 - 1.0) as usize;
         let area = (ub.x - ua.x) * (uc.y - ua.y) - (ub.y - ua.y) * (uc.x - ua.x);
         if area.abs() < 1e-12 {
             continue;
@@ -265,7 +405,7 @@ pub fn paint(mesh: &Mesh, texture: &mut Texture, ops: &[PaintOp]) {
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let u = (x as f32 + 0.5) / texture.width as f32;
-                let v = (y as f32 + 0.5) / texture.height as f32;
+                let v = 1.0 - (y as f32 + 0.5) / texture.height as f32;
                 let w0 = ((ub.x - u) * (uc.y - v) - (ub.y - v) * (uc.x - u)) / area;
                 let w1 = ((uc.x - u) * (ua.y - v) - (uc.y - v) * (ua.x - u)) / area;
                 let w2 = 1.0 - w0 - w1;
@@ -273,12 +413,67 @@ pub fn paint(mesh: &Mesh, texture: &mut Texture, ops: &[PaintOp]) {
                     continue;
                 }
                 let p = pa * w0 + pb * w1 + pc * w2;
+                painted[y * texture.width + x] = true;
                 for op in ops {
                     if let Some((color, weight)) = op.color_at(p, bounds) {
                         texture.blend(x, y, color, weight);
                     }
                 }
             }
+        }
+    }
+
+    // Push the colour a few texels past every island, so the sampler never
+    // picks up an empty texel at a seam. Without this a box atlas shows thin
+    // light lines where two views meet.
+    bleed(texture, &mut painted, 4);
+}
+
+fn bleed(texture: &mut Texture, painted: &mut [bool], rounds: usize) {
+    let (width, height) = (texture.width, texture.height);
+    for _ in 0..rounds {
+        let mut next = painted.to_vec();
+        let mut changed = false;
+        for y in 0..height {
+            for x in 0..width {
+                if painted[y * width + x] {
+                    continue;
+                }
+                let mut sum = [0u32; 3];
+                let mut count = 0u32;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
+                            continue;
+                        }
+                        let i = ny as usize * width + nx as usize;
+                        if painted[i] {
+                            let pixel = texture.pixels[i];
+                            for k in 0..3 {
+                                sum[k] += pixel[k] as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    let i = y * width + x;
+                    for k in 0..3 {
+                        texture.pixels[i][k] = (sum[k] / count) as u8;
+                    }
+                    next[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        painted.copy_from_slice(&next);
+        if !changed {
+            break;
         }
     }
 }

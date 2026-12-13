@@ -18,6 +18,16 @@ pub struct Report {
     pub detail: f32,
     /// How evenly the detail is spread over the model.
     pub even_detail: f32,
+    /// How far each point sits from the average of its neighbors, in edge
+    /// lengths. High means a scruffy, noisy surface.
+    pub jitter: f32,
+    /// How uneven the texture is stretched. 0 is even, 1 doubles the width of
+    /// one edge against another. `None` means the mesh has no UV map.
+    pub uv_stretch: Option<f32>,
+    /// Number of separate shells in the mesh.
+    pub islands: usize,
+    /// Shells that are too small to be a real part. These read as specks.
+    pub specks: usize,
     /// How much the outline changes from different sides. A ball is near 0.
     pub silhouette: f32,
     pub score: i32,
@@ -33,6 +43,9 @@ pub fn analyze(mesh: &Mesh) -> Report {
     let (sharp_edges, flat_edges) = edge_spread(mesh);
     let (detail, even_detail) = detail_energy(mesh);
     let silhouette = outline_variety(mesh);
+    let jitter = surface_jitter(mesh);
+    let uv_stretch = uv_stretch(mesh);
+    let (islands, specks) = shells(mesh);
 
     let mut score: i32 = 100;
     let mut issues = Vec::new();
@@ -64,12 +77,23 @@ pub fn analyze(mesh: &Mesh) -> Report {
         ));
     }
 
-    if detail < 4.0 {
+    if detail < 1.6 {
         score -= 22;
-        issues.push("The surface barely bends anywhere. It looks like a plastic blob. Add medium form.".to_string());
+        issues.push(
+            "The surface is dead flat all over. Add medium form: a taper, a bevel, a curve."
+                .to_string(),
+        );
     } else if detail > 40.0 && mesh.indices.len() > 2000 {
         score -= 10;
         issues.push("The surface is very rough for its vertex spacing. Reduce the noise or smooth it.".to_string());
+    }
+
+    if jitter > 0.075 {
+        score -= 16;
+        issues.push(format!(
+            "The surface is scruffy (jitter {:.3} of an edge). Smooth it with `humanize --fair 1`, and add a few large forms instead of noise.",
+            jitter
+        ));
     }
 
     if even_detail < 0.18 {
@@ -85,6 +109,23 @@ pub fn analyze(mesh: &Mesh) -> Report {
         );
     }
 
+    if let Some(stretch) = uv_stretch {
+        if stretch > 0.55 {
+            score -= 12;
+            issues.push(format!(
+                "The texture is stretched (uneven by {:.0}%). Use `unwrap --method box`, or cut seams and unwrap again.",
+                stretch * 100.0
+            ));
+        }
+    }
+
+    if specks > 0 {
+        score -= 10;
+        issues.push(format!(
+            "{specks} shell(s) are tiny and float away from the model. Join them or delete them."
+        ));
+    }
+
     if mesh.indices.len() < 400 {
         score -= 10;
         issues.push("Low triangle count. Facets will show. Subdivide before you judge the shape.".to_string());
@@ -98,6 +139,10 @@ pub fn analyze(mesh: &Mesh) -> Report {
         flat_edges,
         detail,
         even_detail,
+        jitter,
+        uv_stretch,
+        islands,
+        specks,
         silhouette,
         score: score.clamp(0, 100),
         issues,
@@ -108,7 +153,7 @@ impl Report {
     pub fn text(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "score: {}/100\ntriangles: {}\nvertices: {}\nsymmetry error: {:.4}% of size\nsharp edges: {:.1}%\nflat edges: {:.1}%\nsurface bend: {:.1} degrees\ndetail evenness: {:.2}\noutline variety: {:.3}\n",
+            "score: {}/100\ntriangles: {}\nvertices: {}\nsymmetry error: {:.4}% of size\nsharp edges: {:.1}%\nflat edges: {:.1}%\nsurface bend: {:.1} degrees\ndetail evenness: {:.2}\nsurface jitter: {:.4}\noutline variety: {:.3}\n",
             self.score,
             self.triangles,
             self.vertices,
@@ -117,7 +162,16 @@ impl Report {
             self.flat_edges * 100.0,
             self.detail,
             self.even_detail,
+            self.jitter,
             self.silhouette
+        ));
+        match self.uv_stretch {
+            Some(stretch) => out.push_str(&format!("texture stretch: {:.3}\n", stretch)),
+            None => out.push_str("texture stretch: no UV map\n"),
+        }
+        out.push_str(&format!(
+            "shells: {} ({} tiny)\n",
+            self.islands, self.specks
         ));
         if self.issues.is_empty() {
             out.push_str("issues: none\n");
@@ -138,7 +192,7 @@ impl Report {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"score\":{},\"triangles\":{},\"vertices\":{},\"symmetry\":{:.6},\"sharp_edges\":{:.6},\"flat_edges\":{:.6},\"detail\":{:.6},\"even_detail\":{:.6},\"silhouette\":{:.6},\"issues\":[{}]}}",
+            "{{\"score\":{},\"triangles\":{},\"vertices\":{},\"symmetry\":{:.6},\"sharp_edges\":{:.6},\"flat_edges\":{:.6},\"detail\":{:.6},\"even_detail\":{:.6},\"jitter\":{:.6},\"uv_stretch\":{},\"islands\":{},\"specks\":{},\"silhouette\":{:.6},\"issues\":[{}]}}",
             self.score,
             self.triangles,
             self.vertices,
@@ -147,6 +201,13 @@ impl Report {
             self.flat_edges,
             self.detail,
             self.even_detail,
+            self.jitter,
+            match self.uv_stretch {
+                Some(v) => format!("{v:.6}"),
+                None => "null".to_string(),
+            },
+            self.islands,
+            self.specks,
             self.silhouette,
             issues
         )
@@ -189,6 +250,162 @@ fn symmetry_error(mesh: &Mesh, size: f32, center: Vec3) -> f32 {
         1.0
     } else {
         total / count / size
+    }
+}
+
+/// How uneven the texture is pulled. For each triangle, the three edges give
+/// a 2D to 3D length ratio. If one edge is stretched twice as much as another,
+/// the surface cannot show a square pattern, so the texture reads as smeared.
+/// The number is the mean of (biggest ratio / smallest ratio - 1).
+pub fn uv_stretch(mesh: &Mesh) -> Option<f32> {
+    if mesh.uvs.iter().all(|uv| uv.x == 0.0 && uv.y == 0.0) {
+        return None;
+    }
+    let mut total = 0.0f32;
+    let mut count = 0.0f32;
+    for tri in &mesh.indices {
+        let mut ratios = [0.0f32; 3];
+        let mut ok = true;
+        for k in 0..3 {
+            let a = tri[k] as usize;
+            let b = tri[(k + 1) % 3] as usize;
+            let len3 = mesh.positions[a].distance(mesh.positions[b]);
+            let len2 = mesh.uvs[a].distance(mesh.uvs[b]);
+            if len3 < 1e-9 || len2 < 1e-9 {
+                ok = false;
+                break;
+            }
+            ratios[k] = len2 / len3;
+        }
+        if !ok {
+            continue;
+        }
+        let big = ratios[0].max(ratios[1]).max(ratios[2]);
+        let small = ratios[0].min(ratios[1]).min(ratios[2]);
+        if small > 0.0 {
+            total += (big / small - 1.0).min(4.0);
+            count += 1.0;
+        }
+    }
+    if count < 16.0 {
+        return None;
+    }
+    Some(total / count)
+}
+
+/// Points that share a place in space count as one point, even when a UV seam
+/// has split them into two. Geometry checks must not see the seam.
+fn weld(mesh: &Mesh) -> Vec<usize> {
+    let (min, max) = mesh.bounds();
+    let cell = ((max - min).length() * 1e-6).max(1e-7);
+    let inv = 1.0 / cell;
+    let mut seen: std::collections::HashMap<(i64, i64, i64), usize> =
+        std::collections::HashMap::new();
+    let mut rep = vec![0usize; mesh.positions.len()];
+    for (i, p) in mesh.positions.iter().enumerate() {
+        let key = (
+            (p.x * inv).round() as i64,
+            (p.y * inv).round() as i64,
+            (p.z * inv).round() as i64,
+        );
+        rep[i] = *seen.entry(key).or_insert(i);
+    }
+    rep
+}
+
+/// Count separate shells, and shells that are too small to be a real part.
+fn shells(mesh: &Mesh) -> (usize, usize) {
+    let rep = weld(mesh);
+    let n = mesh.positions.len();
+    let mut group: Vec<usize> = (0..n).collect();
+    fn find(group: &mut Vec<usize>, mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for tri in &mesh.indices {
+        let a = find(&mut group, rep[tri[0] as usize]);
+        let b = find(&mut group, rep[tri[1] as usize]);
+        if a != b {
+            group[a] = b;
+        }
+        let c = find(&mut group, rep[tri[2] as usize]);
+        let b = find(&mut group, rep[tri[1] as usize]);
+        if c != b {
+            group[c] = b;
+        }
+    }
+
+    let mut area_of = std::collections::HashMap::new();
+    let mut total = 0.0f32;
+    for tri in &mesh.indices {
+        let a = mesh.positions[tri[0] as usize];
+        let b = mesh.positions[tri[1] as usize];
+        let c = mesh.positions[tri[2] as usize];
+        let area = (b - a).cross(c - a).length() * 0.5;
+        let root = find(&mut group, rep[tri[0] as usize]);
+        *area_of.entry(root).or_insert(0.0f32) += area;
+        total += area;
+    }
+
+    let islands = area_of.len();
+    let limit = total * 0.001;
+    let specks = area_of.values().filter(|a| **a < limit).count();
+    (islands, specks)
+}
+
+/// Mean distance from a point to the average of its neighbors, divided by the
+/// mean edge length at that point. A clean surface reads low. Noise reads high.
+fn surface_jitter(mesh: &Mesh) -> f32 {
+    let rep = weld(mesh);
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); mesh.positions.len()];
+    for tri in &mesh.indices {
+        for k in 0..3 {
+            let a = rep[tri[k] as usize];
+            let b = rep[tri[(k + 1) % 3] as usize];
+            if a != b {
+                lists[a].push(b as u32);
+                lists[b].push(a as u32);
+            }
+        }
+    }
+    for list in &mut lists {
+        list.sort_unstable();
+        list.dedup();
+    }
+
+    let mut total = 0.0f32;
+    let mut count = 0.0f32;
+    for i in 0..mesh.positions.len() {
+        if rep[i] != i {
+            continue;
+        }
+        let neighbors = &lists[i];
+        if neighbors.len() < 3 {
+            continue;
+        }
+        let p = mesh.positions[i];
+        let mut sum = Vec3::ZERO;
+        let mut edge = 0.0f32;
+        for &n in neighbors {
+            let q = mesh.positions[n as usize];
+            sum += q;
+            edge += p.distance(q);
+        }
+        edge /= neighbors.len() as f32;
+        if edge < 1e-9 {
+            continue;
+        }
+        let average = sum / neighbors.len() as f32;
+        total += (p - average).length() / edge;
+        count += 1.0;
+    }
+    if count == 0.0 {
+        0.0
+    } else {
+        total / count
     }
 }
 

@@ -61,9 +61,11 @@ struct Projected {
     z: f32,
 }
 
-/// One particle on screen. Emitted by the particle system.
+/// One particle on screen. Emitted by the particle system. `prev` is where the
+/// same particle was a moment ago, so the dot can be drawn as a streak.
 pub struct Dot {
     pub pos: Vec3,
+    pub prev: Vec3,
     pub color: Vec3,
     pub size: f32,
     pub alpha: f32,
@@ -104,13 +106,21 @@ impl Renderer {
         cursor: Option<(f32, f32, f32)>,
         texture: Option<&crate::texture::Texture>,
     ) {
-        // Background: soft vertical gradient.
+        // Background: a studio gradient with a soft light behind the model and
+        // a slight vignette. This is the frame the model sits in.
+        let aspect0 = self.width as f32 / self.height.max(1) as f32;
         for y in 0..self.height {
-            let t = y as f32 / self.height.max(1) as f32;
-            let c = Vec3::new(0.06, 0.07, 0.09).lerp(Vec3::new(0.16, 0.17, 0.21), t);
-            let pixel = pack(c);
-            let row = &mut self.buffer[y * self.width..(y + 1) * self.width];
-            row.fill(pixel);
+            let ty = y as f32 / self.height.max(1) as f32;
+            for x in 0..self.width {
+                let tx = x as f32 / self.width.max(1) as f32;
+                let c = Vec3::new(0.055, 0.062, 0.080).lerp(Vec3::new(0.150, 0.158, 0.196), ty);
+                let dx = (tx - 0.5) * aspect0;
+                let dy = ty - 0.42;
+                let glow = (1.0 - (dx * dx + dy * dy).sqrt() * 1.55).max(0.0).powf(2.2);
+                let vignette = 1.0 - 0.32 * (dx * dx + (ty - 0.5) * (ty - 0.5)).min(1.0);
+                let pixel = pack((c + Vec3::new(0.055, 0.060, 0.082) * glow) * vignette);
+                self.buffer[y * self.width + x] = pixel;
+            }
         }
         self.depth.fill(f32::MAX);
 
@@ -207,10 +217,16 @@ impl Renderer {
                     let position = (a * b0 + b * b1 + c * b2) / sum;
                     let view_dir = (eye - position).normalize_or_zero();
                     let rim = (1.0 - normal.dot(view_dir).max(0.0)).powf(3.0) * 0.35;
+                    // A tight highlight and a broad sheen. They make glaze, metal
+                    // and skin read as a surface, not as flat paint.
+                    let half = (light_a + view_dir).normalize_or_zero();
+                    let spec = normal.dot(half).max(0.0).powf(48.0) * 0.18;
+                    let sheen = normal.dot(half).max(0.0).powf(8.0) * 0.05;
                     let ambient = 0.22;
                     let shade = ambient + diffuse * 0.78 + fill + rim;
+                    let lit = albedo * shade + Vec3::splat((spec + sheen) * (0.4 + 0.6 * albedo.length() / 1.732));
 
-                    self.buffer[index] = pack(albedo * shade);
+                    self.buffer[index] = pack(lit);
                 }
             }
         }
@@ -251,54 +267,159 @@ impl Renderer {
         }
     }
 
-    /// Draw soft dots over the model. The depth buffer keeps the dots that sit
-    /// behind the model hidden, so the glow wraps around the form.
+    /// Draw the particles over the model. Each dot is one streak from `prev` to
+    /// `pos`, drawn as overlapping soft stamps with light added, so fast dots
+    /// leave a motion trail. The depth buffer hides the dots behind the model.
     pub fn draw_dots(&mut self, camera: &Camera, dots: &[Dot]) {
         let aspect = self.width as f32 / self.height as f32;
         let view_proj = camera.projection(aspect) * camera.view();
         let focal = (self.height as f32 * 0.5) / (0.75f32 * 0.5).tan();
 
-        for dot in dots {
-            let clip = view_proj * Vec4::new(dot.pos.x, dot.pos.y, dot.pos.z, 1.0);
+        let (w, h) = (self.width as f32, self.height as f32);
+        let screen = move |p: Vec3| -> Option<(f32, f32, f32)> {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
             if clip.w <= 0.05 {
-                continue;
+                return None;
             }
             let ndc = clip.truncate() / clip.w;
-            let sx = (ndc.x * 0.5 + 0.5) * self.width as f32;
-            let sy = (0.5 - ndc.y * 0.5) * self.height as f32;
-            let radius = (dot.size / clip.w * focal).max(0.8);
-            let glow = (radius * 2.2).max(2.0);
-            let reach = radius + glow;
-            let min_x = (sx - reach).floor().max(0.0) as usize;
-            let max_x = (sx + reach).ceil().min(self.width as f32 - 1.0).max(0.0) as usize;
-            let min_y = (sy - reach).floor().max(0.0) as usize;
-            let max_y = (sy + reach).ceil().min(self.height as f32 - 1.0).max(0.0) as usize;
-            if min_x > max_x || min_y > max_y {
-                continue;
-            }
+            Some(((ndc.x * 0.5 + 0.5) * w, (0.5 - ndc.y * 0.5) * h, clip.w))
+        };
 
-            for y in min_y..=max_y {
-                for x in min_x..=max_x {
-                    let dx = x as f32 + 0.5 - sx;
-                    let dy = y as f32 + 0.5 - sy;
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    if dist > reach {
-                        continue;
+        for dot in dots {
+            let Some((bx, by, bw)) = screen(dot.pos) else {
+                continue;
+            };
+            let (ax, ay, aw) = screen(dot.prev).unwrap_or((bx, by, bw));
+            let radius = (dot.size / bw * focal).max(0.75);
+            let span = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+            // One stamp every half radius. The head is the last stamp, so the
+            // trail fades toward its tail.
+            let steps = (span / (radius * 0.5).max(0.8)).ceil() as usize;
+            let steps = steps.clamp(0, 32);
+
+            for s in 0..=steps {
+                let t = s as f32 / steps.max(1) as f32;
+                let cx = ax + (bx - ax) * t;
+                let cy = ay + (by - ay) * t;
+                let depth = aw + (bw - aw) * t;
+                // Bright head, faint tail. The energy is split over the stamps,
+                // so a long trail is not brighter than a short one.
+                let energy = dot.alpha * (0.18 + 0.82 * t) * 2.4 / (steps as f32 + 1.0);
+                self.stamp(cx, cy, depth, radius * (0.7 + 0.35 * t), dot.color, energy);
+            }
+        }
+    }
+
+    /// One soft round light. The core is a smooth bell and the halo spreads
+    /// wide; both add to the pixel, which is how real light behaves.
+    fn stamp(&mut self, sx: f32, sy: f32, depth: f32, radius: f32, color: Vec3, energy: f32) {
+        if energy <= 0.002 {
+            return;
+        }
+        let reach = radius * 2.9 + 2.2;
+        let min_x = (sx - reach).floor().max(0.0) as usize;
+        let max_x = (sx + reach).ceil().min(self.width as f32 - 1.0).max(0.0) as usize;
+        let min_y = (sy - reach).floor().max(0.0) as usize;
+        let max_y = (sy + reach).ceil().min(self.height as f32 - 1.0).max(0.0) as usize;
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        let inv_core = 1.0 / radius.max(1e-4);
+        let inv_reach = 1.0 / reach;
+
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - sx;
+                let dy = y as f32 + 0.5 - sy;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist > reach {
+                    continue;
+                }
+                let index = y * self.width + x;
+                if depth > self.depth[index] + 0.02 {
+                    continue;
+                }
+                let core = (1.0 - (dist * inv_core).min(1.0)).powf(1.4);
+                let halo = (1.0 - dist * inv_reach).powf(2.8) * 0.42;
+                let add = (core + halo) * energy;
+                if add <= 0.001 {
+                    continue;
+                }
+                let old = unpack(self.buffer[index]);
+                self.buffer[index] = pack(old + color * add);
+            }
+        }
+    }
+
+    /// Add a soft glow around every bright spot, then tone map the frame. This
+    /// is the step that makes sparks and embers look like film, not dots.
+    pub fn bloom(&mut self, threshold: f32, strength: f32) {
+        let hw = (self.width / 2).max(1);
+        let hh = (self.height / 2).max(1);
+        let mut small = vec![Vec3::ZERO; hw * hh];
+
+        for y in 0..hh {
+            for x in 0..hw {
+                let mut sum = Vec3::ZERO;
+                for oy in 0..2 {
+                    for ox in 0..2 {
+                        let sx = (x * 2 + ox).min(self.width - 1);
+                        let sy = (y * 2 + oy).min(self.height - 1);
+                        sum += unpack(self.buffer[sy * self.width + sx]);
                     }
-                    let index = y * self.width + x;
-                    if clip.w > self.depth[index] + 0.01 {
-                        continue;
+                }
+                let c = sum * 0.25;
+                let luma = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+                let k = ((luma - threshold) / (1.0 - threshold).max(0.01)).clamp(0.0, 1.0);
+                small[y * hw + x] = c * k;
+            }
+        }
+
+        // Two box blurs give a smooth wide falloff without a heavy kernel.
+        for _ in 0..2 {
+            let mut next = vec![Vec3::ZERO; hw * hh];
+            for y in 0..hh {
+                for x in 0..hw {
+                    let mut sum = Vec3::ZERO;
+                    for oy in -2i32..=2 {
+                        for ox in -2i32..=2 {
+                            let sx = (x as i32 + ox).clamp(0, hw as i32 - 1) as usize;
+                            let sy = (y as i32 + oy).clamp(0, hh as i32 - 1) as usize;
+                            sum += small[sy * hw + sx];
+                        }
                     }
-                    let core = (1.0 - (dist / radius).min(1.0)).powf(0.6);
-                    let halo = (1.0 - (dist / reach).min(1.0)).powf(2.5) * 0.55;
-                    let alpha = ((core + halo) * dot.alpha).min(1.0);
-                    if alpha <= 0.002 {
-                        continue;
-                    }
-                    let old = unpack(self.buffer[index]);
-                    self.buffer[index] = pack(old * (1.0 - alpha) + (dot.color * 1.35).min(Vec3::ONE) * alpha);
+                    next[y * hw + x] = sum / 25.0;
                 }
             }
+            small = next;
+        }
+
+        for y in 0..self.height {
+            let sy = (y / 2).min(hh - 1);
+            for x in 0..self.width {
+                let sx = (x / 2).min(hw - 1);
+                let index = y * self.width + x;
+                let c = unpack(self.buffer[index]) + small[sy * hw + sx] * strength;
+                self.buffer[index] = pack(c);
+            }
+        }
+    }
+
+    /// Gentle film curve. Mid tones stay exactly as they are, only the hot top
+    /// end rolls off, so a spark looks like light instead of a white square.
+    pub fn tone(&mut self) {
+        let knee = 0.75;
+        for pixel in &mut self.buffer {
+            let c = unpack(*pixel);
+            let f = |v: f32| {
+                let x = v.max(0.0);
+                if x <= knee {
+                    x
+                } else {
+                    (knee + (1.0 - knee) * (1.0 - (-(x - knee) / (1.0 - knee)).exp())).min(1.0)
+                }
+            };
+            *pixel = pack(Vec3::new(f(c.x), f(c.y), f(c.z)));
         }
     }
 

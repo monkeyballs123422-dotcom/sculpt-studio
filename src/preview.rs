@@ -7,6 +7,37 @@ use glam::Vec3;
 use crate::mesh::Mesh;
 use crate::render::{Camera, Renderer};
 
+/// How many samples each pixel gets on a side. 2 means four samples, so edges
+/// and particle cores come out smooth instead of jagged.
+const SAMPLES: usize = 2;
+
+/// A finished tile: bloom, film curve and a box-filter downsample from the
+/// large render. This is what makes a still look photographed.
+fn finish(renderer: &mut Renderer, tile: usize) -> Vec<u8> {
+    renderer.bloom(0.86, 0.65);
+    renderer.tone();
+    let big = tile * SAMPLES;
+    let mut rgb = Vec::with_capacity(tile * tile * 3);
+    for y in 0..tile {
+        for x in 0..tile {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for oy in 0..SAMPLES {
+                for ox in 0..SAMPLES {
+                    let pixel = renderer.buffer[(y * SAMPLES + oy) * big + x * SAMPLES + ox];
+                    r += (pixel >> 16) & 0xFF;
+                    g += (pixel >> 8) & 0xFF;
+                    b += pixel & 0xFF;
+                }
+            }
+            let n = (SAMPLES * SAMPLES) as u32;
+            rgb.push((r / n) as u8);
+            rgb.push((g / n) as u8);
+            rgb.push((b / n) as u8);
+        }
+    }
+    rgb
+}
+
 /// Render four orbits into one picture. The AI uses this to see what it made.
 pub fn sheet(
     mesh: &Mesh,
@@ -25,20 +56,17 @@ pub fn sheet(
     for v in 0..views {
         let camera = Camera {
             yaw: yaws[v.min(yaws.len() - 1)].to_radians(),
-            pitch: 0.12,
-            distance: diag * 1.45,
+            pitch: 0.10,
+            distance: diag * 1.40,
             target: center,
         };
-        let mut renderer = Renderer::new(tile, tile);
+        let mut renderer = Renderer::new(tile * SAMPLES, tile * SAMPLES);
         renderer.render(mesh, &camera, false, None, texture);
+        let tile_rgb = finish(&mut renderer, tile);
         for y in 0..tile {
-            for x in 0..tile {
-                let src = renderer.buffer[y * tile + x];
-                let dst = (y * width + v * tile + x) * 3;
-                rgb[dst] = (src >> 16) as u8;
-                rgb[dst + 1] = (src >> 8) as u8;
-                rgb[dst + 2] = src as u8;
-            }
+            let src = y * tile * 3;
+            let dst = (y * width + v * tile) * 3;
+            rgb[dst..dst + tile * 3].copy_from_slice(&tile_rgb[src..src + tile * 3]);
         }
     }
 
@@ -61,27 +89,24 @@ pub fn fx_sheet(
     let frames = frames.clamp(1, 8);
     let camera = Camera {
         yaw: 35f32.to_radians(),
-        pitch: 0.12,
-        distance: diag * 1.45,
+        pitch: 0.10,
+        distance: diag * 1.46,
         target: center,
     };
 
     let width = tile * frames;
     let mut rgb = vec![0u8; width * tile * 3];
-    let mut renderer = Renderer::new(tile, tile);
+    let mut renderer = Renderer::new(tile * SAMPLES, tile * SAMPLES);
 
     for f in 0..frames {
         let time = f as f32 / fps.max(1.0);
         renderer.render(mesh, &camera, false, None, texture);
         renderer.draw_dots(&camera, &fx.sample(time));
+        let tile_rgb = finish(&mut renderer, tile);
         for y in 0..tile {
-            for x in 0..tile {
-                let src = renderer.buffer[y * tile + x];
-                let dst = (y * width + f * tile + x) * 3;
-                rgb[dst] = (src >> 16) as u8;
-                rgb[dst + 1] = (src >> 8) as u8;
-                rgb[dst + 2] = src as u8;
-            }
+            let src = y * tile * 3;
+            let dst = (y * width + f * tile) * 3;
+            rgb[dst..dst + tile * 3].copy_from_slice(&tile_rgb[src..src + tile * 3]);
         }
     }
 

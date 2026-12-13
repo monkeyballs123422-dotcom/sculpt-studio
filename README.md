@@ -22,7 +22,8 @@ sculpt-studio form creature -o base.obj --res 96
 # 2. give it hand-made form, and keep one work file from here on
 sculpt-studio humanize base.obj -o work.sculpt --strength 0.9 --seed 7
 
-# 3. paint a texture
+# 3. cut a UV map, then paint a texture
+sculpt-studio unwrap work.sculpt -o work.sculpt --method box
 sculpt-studio paint work.sculpt -o work.sculpt --fill '#c9a48d' \
   --gradient y,#b98a72,#e2c3ad --speckle '#8d6b57,0.35,7'
 
@@ -45,9 +46,10 @@ sculpt-studio export work.sculpt -o out/model.fbx
 
 | Command | What it does |
 | --- | --- |
-| `form <figure\|creature\|vase\|totem\|rock>` | make a whole shape from soft parts that merge into one skin |
+| `form <figure\|creature\|mug\|vase\|totem\|rock>` | make a whole shape from soft parts that merge into one skin |
 | `primitive sphere\|box\|capsule` | make a plain starting mesh |
-| `humanize <in>` | seven form passes: round, flow, section, asymmetry, settle, relief, grain |
+| `humanize <in>` | finish the mesh: fair, round folds, settle flats, break the mirror. `--clay` adds hand marks |
+| `unwrap <in>` | cut a UV map: `--method box` (six flat views) or `--method cylinder` |
 | `paint <in>` | unwrap, paint fill/gradient/brush/speckle into a texture PNG |
 | `anim <in>` | add keyframes: bend, twist, wave, squash |
 | `particles <in>` | add a particle effect: a look, or one setting at a time |
@@ -77,6 +79,7 @@ sculpt-studio form figure -o base.obj --res 96 --seed 3
 | --- | --- |
 | `figure` | a standing person: head, chest, waist, arms, legs |
 | `creature` | a four legged animal: body, head, snout, ears, horns, tail |
+| `mug` | a cup: a hollow wall with a rim and a handle |
 | `vase` | a turned pot with a mouth and a foot |
 | `totem` | a carved post: stacked lobes with a twist |
 | `rock` | a big lump with cuts in it |
@@ -90,6 +93,55 @@ and it still needs you to look at it and fix the shape.
 
 ![creature form, humanized and painted](examples/form-creature.png)
 
+A mug from `form`, and the same mug after `humanize`, `unwrap --method box`
+and `paint`:
+
+| Before | After |
+| --- | --- |
+| ![mug form](examples/mug-before.png) | ![mug humanized and painted](examples/mug-after.png) |
+
+## A dog with the tools and without them
+
+The left picture is the short way: eleven separate spheres, a cylinder UV map
+and one flat colour. The parts float apart, the mirror is exact, the texture
+is stretched. The check gives it 42.
+
+The right picture is the same subject with the tools: one skin from `form`,
+the finish passes, a box UV map and a painted coat. The check gives it 100.
+
+| Without | With |
+| --- | --- |
+| ![dog made from separate spheres](examples/dog-without.png) | ![dog made with the toolkit](examples/dog-with.png) |
+
+## Texture and UV
+
+A stretched UV map is the most common cheap-looking result. A cylinder unwrap
+pulls the top and the bottom of a round shape into a stretched ring, so a
+square pattern becomes a smear. Do not use it for a prop.
+
+```bash
+sculpt-studio unwrap work.sculpt -o work.sculpt --method box
+```
+
+`--method box` projects six flat views and packs them into one atlas. Every
+view uses one scale, so the texel density is even. `--method cylinder` is
+still there for a long body such as a torso or a vase, where one seam is
+cheaper than six islands.
+
+`paint` uses a cylinder by default. Give it `--unwrap box` to repaint onto a
+box atlas:
+
+```bash
+sculpt-studio paint work.sculpt -o work.sculpt --unwrap box \
+  --fill '#e7dcc6' --brush 0,0.3,0.42,0.1,'#2a4b7a'
+```
+
+The check measures texture stretch: for each triangle it compares 2D and 3D
+edge lengths, and it reports how far the widest edge is from the tightest. A
+cylinder unwrap on a mug reads 1.7. The same mug with a box unwrap reads 0.1.
+The score drops above 0.55. `submit` also refuses a model with no UV map and
+no texture picture.
+
 ## Particles
 
 A whole effect is one word:
@@ -99,8 +151,9 @@ sculpt-studio particles work.sculpt -o work.sculpt --look sparks --png fx.png
 ```
 
 Looks: `fireflies`, `embers`, `sparks`, `smoke`, `dust`, `orbit`, `storm`,
-`bloom`. Each look sets the shape, the count, the life, the speed, the two
-colours, gravity, turbulence and swirl. Change any of them on the same command:
+`bloom`, `rain`, `snow`, `magic`, `spirit`, `vortex`, `plasma`. Each look sets
+the shape, the count, the life, the speed, the two colours, gravity,
+turbulence and swirl. Change any of them on the same command:
 
 ```bash
 sculpt-studio particles work.sculpt -o work.sculpt --look orbit \
@@ -119,14 +172,35 @@ sculpt-studio particles work.sculpt -o work.sculpt --look orbit \
 | `--turb` | how much noise bends the path |
 | `--swirl` | spin around the model |
 | `--radius` | size of the start shape |
+| `--lift H` | birth height; rain and snow start above the model |
+| `--streak S` | length of the light trail, in seconds |
+| `--glow G` | light brightness; 1 is natural, 2 is a spark |
 | `--seed N` | a different set of random paths |
+| `--tile N` | size of each picture in the strip |
 | `--off` | remove the effect |
 
-![storm particles around a painted sphere](examples/particles.png)
+![embers around a dog](examples/fx-embers.png)
+
+![magic orbit around a dog](examples/fx-magic.png)
+
+![rain over a dog](examples/fx-rain.png)
+
+Each dot is drawn as a short streak from where the particle was a moment ago,
+so motion shows in a still frame. Light adds up, and the picture gets a soft
+glow around the bright spots. That is why a spark reads as light, not as a
+painted dot.
 
 `--png` writes a strip of frames so you can look at the motion. The settings
 are saved in the `.sculpt` file. `frames --particles` bakes the particles into
-the animation as real geometry, and writes `particles.json` next to it.
+the animation as real geometry, and writes `particles.json` next to it. A trail
+is baked as a stretched ball, so the streak stays.
+
+## The pictures
+
+Every preview renders four samples per pixel, then gets a soft glow and a film
+curve. Edges come out smooth, the bright spots roll off instead of clipping,
+and the background is a studio gradient with a light behind the model. You do
+not need a second tool to see the work.
 
 ## What the check measures
 
@@ -135,7 +209,10 @@ the animation as real geometry, and writes `particles.json` next to it.
 - flat sheet ratio (leftover primitives; a cube is all sheet, a sculpt is none)
 - surface bend (plastic blob or a worked surface)
 - detail evenness (stamped noise vs. chosen detail)
+- surface jitter (scruffy noise; the score drops when the surface is rough for its mesh)
 - outline variety (a ball reads the same from every side; a made shape does not)
+- texture stretch (smeared or uneven UVs; a box unwrap reads near 0.1)
+- shells (a model in 40 floating pieces reads as a broken model)
 
 Every issue comes with a fix hint.
 
@@ -151,7 +228,7 @@ report.
 ## Source
 
 - `src/form.rs` - soft part shapes and the isosurface cut
-- `src/humanize.rs` - the seven form passes
+- `src/humanize.rs` - the finish passes, and the optional clay texture
 - `src/texture.rs` - unwrap, seam split, texture painting
 - `src/anim.rs` - keyframes and deformation
 - `src/particles.rs` - the particle system

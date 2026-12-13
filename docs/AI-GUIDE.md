@@ -45,7 +45,7 @@ has a real outline from the first try, and no blocky joins.
 sculpt-studio form figure -o base.obj --res 96
 ```
 
-Forms: `figure`, `creature`, `vase`, `totem`, `rock`.
+Forms: `figure`, `creature`, `mug`, `vase`, `totem`, `rock`.
 
 - `--res` is the mesh density, 24 to 160. Use 96 for a normal shape and 140
   for a small face or fine fingers.
@@ -56,6 +56,21 @@ Forms: `figure`, `creature`, `vase`, `totem`, `rock`.
 A plain `primitive` is still there for a test. If you use it, `humanize`
 rounds its hard folds, but it will stay a sphere or a box inside.
 
+## Texture
+
+A cylinder unwrap on a round shape gives a stretched ring and a smeared
+pattern. Use the box unwrap for props, cups, rocks and anything with mostly
+flat faces:
+
+```bash
+sculpt-studio unwrap work.sculpt -o work.sculpt --method box
+sculpt-studio paint work.sculpt -o work.sculpt --fill '#e7dcc6'
+```
+
+Use a cylinder only for a long body with one clear seam. `check` reports
+texture stretch, and the score drops above 0.55. If the number is high, unwrap
+again. Do not paint over a stretched map and call it done.
+
 ## The gate
 
 `submit` is the point of the tool. It refuses the model until all of these
@@ -65,6 +80,7 @@ are true:
 - that exact model was reviewed at least twice
 - the review record holds at least two different versions of this file
 - the preview picture linked to the review still exists
+- the mesh has a UV map, and a texture picture sits next to it
 - the score is 85 or more
 
 So the work cannot be handed in unseen, and it cannot be a first try. Edit the
@@ -101,10 +117,11 @@ sculpt-studio particles work.sculpt -o work.sculpt --look embers \
 ```
 
 Looks: `fireflies`, `embers`, `sparks`, `smoke`, `dust`, `orbit`, `storm`,
-`bloom`. Use `--off` to remove the effect. `--shape` picks where particles are
-born: `shell`, `ball`, `ring`, `line` or `disc`. `--gravity` with a negative
-number makes them rise. `--turb` bends the paths, `--swirl` turns them around
-the model, `--seed` gives a different set of paths.
+`bloom`, `rain`, `snow`, `magic`, `spirit`, `vortex`, `plasma`. Use `--off` to
+remove the effect. `--shape` picks where particles are born: `shell`, `ball`,
+`ring`, `line` or `disc`. `--gravity` with a negative number makes them rise.
+`--turb` bends the paths, `--swirl` turns them around the model, `--seed`
+gives a different set of paths.
 
 After every change, open the `--png` strip and look at it. Check these points:
 
@@ -113,6 +130,10 @@ After every change, open the `--png` strip and look at it. Check these points:
    not as particles.
 3. Does the motion have one clear direction, or is it noise everywhere?
 4. Do the particles hide any part of the model you want seen?
+5. Is the trail right for the speed? `--streak` sets it. A slow drift wants
+   no trail; a spark wants a short one.
+6. Is the glow in the right place? Light should gather where the effect is
+   brightest, not wash the whole frame.
 
 `frames --particles` bakes the particles into the animation frames as real
 geometry, so any game engine or 3D tool can open them.
@@ -140,22 +161,30 @@ geometry, so any game engine or 3D tool can open them.
 
 ## What the tool adds for you
 
-`humanize` runs seven passes, in the order a hand works:
+`humanize` runs four finish passes. They make the mesh better. They do not
+roughen it:
 
-0. Round: hard folds soften, so no edge reads as a machine cut.
-1. Flow: slow surface waves so the form is not perfectly still.
-2. Section: cross-sections drift away from perfect circles.
+0. Fair: one smoothing step forward and one back. Jitter and lumps go, the
+   size and the shape stay. A rough mesh becomes clean.
+1. Round: hard folds soften, so no edge reads as a machine cut.
+2. Settle: flat areas relax, sharp areas stay.
 3. Asymmetry: the two sides drift apart by a small amount.
-4. Settle: flat areas relax, sharp areas stay.
-5. Relief: medium waves, the marks a tool leaves.
-6. Grain: fine relief with uneven strength, so it is not stamped.
+
+`--clay` adds hand marks on top: slow waves, sections that are not circles,
+and tool marks. It is off by default. Turn it on for pottery, stone or a rough
+prop. Leave it off for a clean, well made model. The check reports surface
+jitter, and a scruffy surface loses points.
 
 `paint` unwraps the model in a cylinder around Y, splits the seam, and bakes
 colour into a PNG. `anim` stores keyframes of bend, twist, wave and squash;
 `frames` writes the animation out as one OBJ per frame with a JSON timeline.
 
-Each pass has a strength. `--strength 0.4` is a light touch, `1.0` is a normal
-hand, `2.0` is a rough, hand-built look. Above 2.0 the form falls apart.
+`--strength` sets the size of the passes. `0.4` is a light touch, `1.0` is
+normal. With `--clay`, `2.0` gives a rough, hand-built look. Above 2.0 the form
+falls apart.
+
+`--fair N` sets how hard the mesh is cleaned (0 to 6 rounds). `--no-round`
+keeps every fold as it is, for metal and cut stone.
 
 ## Worked example
 

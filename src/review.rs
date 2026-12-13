@@ -93,7 +93,7 @@ pub struct Verdict {
 
 /// The gate. It refuses a model that was not looked at, twice, from two
 /// different versions of the work.
-pub fn judge(model: &Path, mesh: &Mesh, score: i32) -> Verdict {
+pub fn judge(model: &Path, mesh: &Mesh, score: i32, uv: bool, texture: bool) -> Verdict {
     let hash = model_hash(mesh);
     let file = ReviewFile::load(&review_path(model));
     let mut lines = Vec::new();
@@ -129,8 +129,17 @@ pub fn judge(model: &Path, mesh: &Mesh, score: i32) -> Verdict {
     if !scored {
         lines.push(format!("score is {score}, it must be 85 or more"));
     }
+    if !uv {
+        lines.push(
+            "the mesh has no UV map. Run `unwrap --method box`, then `paint` before you hand it in."
+                .to_string(),
+        );
+    }
+    if !texture {
+        lines.push("there is no texture picture next to the model. Run `paint` so the work has real colour.".to_string());
+    }
 
-    let ok = exists && revised && viewed && preview_ok && scored;
+    let ok = exists && revised && viewed && preview_ok && scored && uv && texture;
     if ok {
         lines.push(format!("accepted: score {score}, reviewed {} times", same.len()));
     } else {
